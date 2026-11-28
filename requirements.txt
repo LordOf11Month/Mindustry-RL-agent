@@ -1,0 +1,8 @@
+numpy
+scipy
+torch
+gymnasium
+ortools
+matplotlib
+scikit-learn
+pytest

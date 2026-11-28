@@ -9,6 +9,19 @@ This repository implements **Tier 0** of the plan end to end:
 
 ## Setup
 
+`mindustry-src/` is a git submodule (branch `factory-planner` of
+[LordOf11Month/Mindustry](https://github.com/LordOf11Month/Mindustry)). Clone with it:
+
+```bash
+git clone --recurse-submodules <this repository>
+```
+
+or, in an existing clone:
+
+```bash
+git submodule update --init
+```
+
 ```bash
 python3 -m venv --system-site-packages .venv
 ```

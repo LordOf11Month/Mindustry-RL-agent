@@ -7,9 +7,6 @@ __pycache__/
 # Precomputed layout cache (regenerate with scripts/precompute.py)
 cache/
 
-# Mindustry source: a separate git repository with its own history
-mindustry-src/
-
 # Game data folder and run logs
 results/mindustry-data/
 *.log

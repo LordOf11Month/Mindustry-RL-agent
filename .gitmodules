@@ -1,0 +1,4 @@
+[submodule "mindustry-src"]
+	path = mindustry-src
+	url = https://github.com/LordOf11Month/Mindustry.git
+	branch = factory-planner

@@ -1,0 +1,308 @@
+"""DQN agent: fully convolutional Q-network over the tile map with tile embeddings (PLAN.md 4)."""
+from __future__ import annotations
+
+import csv
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from . import constants as C
+from .env import N_DYN, N_SCALARS, MindustryEnv
+
+R_MAX = 40  # maximum number of regions per map the network output is padded to
+N_ACT = R_MAX + 2  # regions, wait, press
+A_WAIT, A_PRESS = R_MAX, R_MAX + 1
+
+
+class TileEncoder(nn.Module):
+    """Tile tokens (B, 3, H, W) -> (B, dim, H, W). The three layers of a tile are summed.
+
+    mode  "feature": embedding = MLP(game features of the tile type). Types never seen in
+                     training still get a meaningful vector.
+          "learned": free nn.Embedding per tile type.
+          "hybrid":  feature MLP + a learned residual that starts at zero (stays zero for
+                     types that never occur in training).
+          "onehot":  fixed one-hot (multi-hot over the three layers), no parameters.
+    """
+
+    def __init__(self, mode: str = "feature", dim: int = 16):
+        super().__init__()
+        self.mode = mode
+        V = len(C.VOCAB)
+        self.dim = V if mode == "onehot" else dim
+        if mode in ("feature", "hybrid"):
+            self.register_buffer("feats", torch.tensor(C.tile_features()))
+            self.mlp = nn.Sequential(nn.Linear(self.feats.shape[1], 32), nn.ReLU(), nn.Linear(32, dim))
+        if mode == "learned":
+            self.emb = nn.Embedding(V, dim)
+        if mode == "hybrid":
+            self.emb = nn.Embedding(V, dim)
+            nn.init.zeros_(self.emb.weight)
+        if mode == "onehot":
+            self.register_buffer("eye", torch.eye(V))
+
+    def table(self) -> torch.Tensor:
+        """Embedding vector of every vocabulary entry, (V, dim)."""
+        if self.mode == "feature":
+            return self.mlp(self.feats)
+        if self.mode == "learned":
+            return self.emb.weight
+        if self.mode == "hybrid":
+            return self.mlp(self.feats) + self.emb.weight
+        return self.eye
+
+    def forward(self, tiles):
+        e = self.table()[tiles]  # (B, 3, H, W, dim)
+        return e.sum(1).permute(0, 3, 1, 2)
+
+
+class QNet(nn.Module):
+    """Outputs one Q-value per tile, pooled to one per ore region, plus wait and press."""
+
+    def __init__(self, mode: str = "feature", dim: int = 16, width: int = 32):
+        super().__init__()
+        self.enc = TileEncoder(mode, dim)
+        cin = self.enc.dim + N_DYN + N_SCALARS
+        self.stem = nn.Conv2d(cin, width, 3, padding=1)
+        self.blocks = nn.ModuleList(
+            [nn.Conv2d(width, width, 3, padding=d, dilation=d) for d in (1, 2, 4, 8, 1)])
+        self.q_map = nn.Conv2d(width, 1, 1)
+        self.head = nn.Sequential(nn.Linear(2 * width + N_SCALARS, 128), nn.ReLU(), nn.Linear(128, 2))
+
+    def forward(self, tiles, dyn, scalars, region_map):
+        """region_map: (B, H, W) long, region id or -1. Returns (Q (B, N_ACT), q_map (B, H, W))."""
+        B, _, H, W = dyn.shape
+        x = torch.cat([self.enc(tiles), dyn, scalars[:, :, None, None].expand(-1, -1, H, W)], 1)
+        x = F.relu(self.stem(x))
+        for conv in self.blocks:
+            x = x + F.relu(conv(x))
+        qm = self.q_map(x).squeeze(1).float()  # pooling in full precision (mixed-precision safe)
+        idx = torch.where(region_map < 0, R_MAX, region_map).reshape(B, -1)
+        sums = torch.zeros(B, R_MAX + 1, device=x.device).scatter_add_(1, idx, qm.reshape(B, -1))
+        cnt = torch.zeros(B, R_MAX + 1, device=x.device).scatter_add_(1, idx, torch.ones_like(idx, dtype=torch.float))
+        q_reg = (sums / cnt.clamp(min=1))[:, :R_MAX]
+        g = torch.cat([x.mean((2, 3)), x.amax((2, 3)), scalars], 1)
+        return torch.cat([q_reg, self.head(g).float()], 1), qm
+
+
+def valid_mask(env) -> np.ndarray:
+    m = np.zeros(N_ACT, dtype=bool)
+    rm = env.region_mask()
+    m[:len(rm)] = rm
+    m[A_WAIT] = True
+    m[A_PRESS] = env.world.press_possible()
+    return m
+
+
+def to_env_action(env, a: int) -> int:
+    return env.WAIT if a == A_WAIT else env.PRESS if a == A_PRESS else env.region_action(a)
+
+
+class Agent:
+    """Wraps a QNet for acting; caches the static tensors of each map."""
+
+    def __init__(self, net: QNet, device):
+        self.net, self.device = net, device
+        self._static = {}
+
+    def static(self, env, seed):
+        key = (seed, tuple(sorted(env.map_kw.items())))
+        if key not in self._static:
+            md = env.mapdata(seed)
+            assert len(md.regions) <= R_MAX
+            self._static[key] = (torch.tensor(env.static_obs(seed), device=self.device),
+                                 torch.tensor(md.region_map.astype(np.int64), device=self.device))
+        return self._static[key]
+
+    @torch.no_grad()
+    def q_values(self, env, obs):
+        tiles, rmap = self.static(env, env.map_seed)
+        dyn = torch.tensor(obs["dyn"], device=self.device)[None]
+        sc = torch.tensor(obs["scalars"], device=self.device)[None]
+        q, qm = self.net(tiles[None], dyn, sc, rmap[None])
+        return q[0].cpu().numpy(), qm[0].cpu().numpy()
+
+    def act(self, env, obs, eps: float = 0.0, rng=random) -> int:
+        mask = valid_mask(env)
+        if rng.random() < eps:
+            return int(rng.choice(np.nonzero(mask)[0].tolist()))
+        q, _ = self.q_values(env, obs)
+        q[~mask] = -1e9
+        return int(q.argmax())
+
+    def policy(self, env):
+        """Greedy policy in the form used by baselines.run_episode."""
+        return to_env_action(env, self.act(env, env._obs()))
+
+
+class Replay:
+    def __init__(self, cap: int, size: int):
+        self.cap, self.n, self.i = cap, 0, 0
+        self.dyn = np.zeros((cap, N_DYN, size, size), dtype=np.uint8)
+        self.dyn2 = np.zeros((cap, N_DYN, size, size), dtype=np.uint8)
+        self.sc = np.zeros((cap, N_SCALARS), dtype=np.float32)
+        self.sc2 = np.zeros((cap, N_SCALARS), dtype=np.float32)
+        self.mask2 = np.zeros((cap, N_ACT), dtype=bool)
+        self.a = np.zeros(cap, dtype=np.int64)
+        self.r = np.zeros(cap, dtype=np.float32)
+        self.d = np.zeros(cap, dtype=np.float32)
+        self.m = np.zeros(cap, dtype=np.int64)
+
+    def add(self, mi, obs, a, r, obs2, done, mask2):
+        i = self.i
+        self.dyn[i] = np.round(obs["dyn"] * 255)
+        self.dyn2[i] = np.round(obs2["dyn"] * 255)
+        self.sc[i], self.sc2[i], self.mask2[i] = obs["scalars"], obs2["scalars"], mask2
+        self.a[i], self.r[i], self.d[i], self.m[i] = a, r, done, mi
+        self.i = (i + 1) % self.cap
+        self.n = min(self.n + 1, self.cap)
+
+    def sample(self, bs, device):
+        idx = np.random.randint(0, self.n, bs)
+        t = lambda x, dt=torch.float32: torch.as_tensor(x[idx], device=device).to(dt)
+        return (t(self.m, torch.long), t(self.dyn) / 255, t(self.sc), t(self.a, torch.long), t(self.r),
+                t(self.dyn2) / 255, t(self.sc2), t(self.d), t(self.mask2, torch.bool))
+
+
+def evaluate(agent: Agent, env: MindustryEnv, seeds) -> float:
+    vals = []
+    for s in seeds:
+        obs, _ = env.reset(options={"map_seed": s})
+        done = False
+        while not done:
+            obs, _, done, _, _ = env.step(to_env_action(env, agent.act(env, obs)))
+        vals.append(env.total_value)
+    return float(np.mean(vals))
+
+
+def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=None, seed=0,
+          gamma=0.99, lr=3e-4, batch=32, buffer=30000, eps_end=0.05, eps_frac=0.6, target_every=1000,
+          update_every=2, warmup=2000, eval_every=5000, dim=16, device=None, log=print,
+          n_envs=8, amp=True):
+    """Double DQN with experience replay and a target network.
+
+    Vectorized: n_envs environments run in one process and share the map data and layout cache.
+    Each iteration picks the actions of all environments with one network call, steps them in
+    parallel threads (the optimizer's solver releases the interpreter lock), then does
+    n_envs / update_every gradient updates. `steps` counts environment steps in total.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    amp = amp and device == "cuda"
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.backends.cudnn.benchmark = True
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    maps: dict = {}
+    envs = [MindustryEnv(train_seeds, map_kw=map_kw, maps=maps) for _ in range(n_envs)]
+    val_env = MindustryEnv(val_seeds, map_kw=map_kw)
+    net, tgt = QNet(mode, dim).to(device), QNet(mode, dim).to(device)
+    tgt.load_state_dict(net.state_dict())
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    scaler = torch.amp.GradScaler("cuda", enabled=amp)
+    agent = Agent(net, device)
+    seed_idx = {s: i for i, s in enumerate(train_seeds)}
+    stat = [agent.static(envs[0], s) for s in train_seeds]
+    tiles_all = torch.stack([a for a, _ in stat])
+    rmap_all = torch.stack([b for _, b in stat])
+    rb = Replay(buffer, envs[0].size)
+    rng = random.Random(seed)
+    rows, best_val, ep_vals, losses = [], -1.0, [], []
+    obs = [e.reset(seed=seed + i)[0] for i, e in enumerate(envs)]
+    masks = [valid_mask(e) for e in envs]
+    pool = ThreadPoolExecutor(n_envs)
+    t0 = time.time()
+    step, next_eval, next_target, owed = 0, eval_every, target_every, 0.0
+
+    def step_env(args):
+        e, a = args
+        o2, r, done, _, _ = e.step(to_env_action(e, a))
+        value = e.total_value
+        if done:
+            o_next = e.reset()[0]
+        else:
+            o_next = o2
+        return o2, r, done, value, o_next, valid_mask(e)
+
+    while step < steps:
+        eps = max(eps_end, 1.0 - (1.0 - eps_end) * step / (eps_frac * steps))
+        mi = [seed_idx[e.map_seed] for e in envs]
+        with torch.no_grad(), torch.autocast("cuda", enabled=amp):
+            m_t = torch.as_tensor(mi, device=device)
+            dyn = torch.as_tensor(np.stack([o["dyn"] for o in obs]), device=device)
+            sc = torch.as_tensor(np.stack([o["scalars"] for o in obs]), device=device)
+            q = net(tiles_all[m_t], dyn, sc, rmap_all[m_t])[0].float().cpu().numpy()
+        acts = []
+        for i in range(n_envs):
+            if rng.random() < eps:
+                acts.append(int(rng.choice(np.nonzero(masks[i])[0].tolist())))
+            else:
+                qi = q[i].copy()
+                qi[~masks[i]] = -1e9
+                acts.append(int(qi.argmax()))
+        results = list(pool.map(step_env, zip(envs, acts)))
+        for i, (o2, r, done, value, o_next, mask_next) in enumerate(results):
+            # after a terminal step the stored next mask is unused (done = 1)
+            rb.add(mi[i], obs[i], acts[i], r, o2, done, mask_next)
+            if done:
+                ep_vals.append(value)
+            obs[i], masks[i] = o_next, mask_next
+        step += n_envs
+        owed += n_envs / update_every if step >= warmup else 0.0
+        while owed >= 1.0:
+            owed -= 1.0
+            m, dyn, sc, act, rew, dyn2, sc2, dn, mask2 = rb.sample(batch, device)
+            with torch.autocast("cuda", enabled=amp):
+                qv = net(tiles_all[m], dyn, sc, rmap_all[m])[0].float().gather(1, act[:, None]).squeeze(1)
+                with torch.no_grad():
+                    qn = net(tiles_all[m], dyn2, sc2, rmap_all[m])[0].float().masked_fill(~mask2, -1e9)
+                    qt = tgt(tiles_all[m], dyn2, sc2, rmap_all[m])[0].float()
+                    y = rew + gamma * (1 - dn) * qt.gather(1, qn.argmax(1, keepdim=True)).squeeze(1)
+            loss = F.smooth_l1_loss(qv, y)
+            opt.zero_grad()
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            nn.utils.clip_grad_norm_(net.parameters(), 10.0)
+            scaler.step(opt)
+            scaler.update()
+            losses.append(loss.item())
+        if step >= next_target:
+            next_target += target_every
+            tgt.load_state_dict(net.state_dict())
+        if step >= next_eval or step >= steps:
+            next_eval += eval_every
+            val = evaluate(agent, val_env, val_seeds)
+            row = {"step": step, "eps": round(eps, 3), "train_value": float(np.mean(ep_vals[-50:])) if ep_vals else 0.0,
+                   "val_value": val, "loss": float(np.mean(losses[-500:])) if losses else 0.0,
+                   "minutes": (time.time() - t0) / 60}
+            rows.append(row)
+            log(" ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()))
+            if val > best_val:
+                best_val = val
+                torch.save({"model": net.state_dict(), "mode": mode, "dim": dim, "step": step, "val": val},
+                           out_dir / "best.pt")
+            with open(out_dir / "curve.csv", "w", newline="") as f:
+                wr = csv.DictWriter(f, fieldnames=list(row))
+                wr.writeheader()
+                wr.writerows(rows)
+            envs[0].save_caches()
+            val_env.save_caches()
+    pool.shutdown()
+    return out_dir / "best.pt"
+
+
+def load_agent(path, device=None) -> Agent:
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    ck = torch.load(path, map_location=device)
+    net = QNet(ck["mode"], ck["dim"]).to(device)
+    net.load_state_dict(ck["model"])
+    net.eval()
+    return Agent(net, device)

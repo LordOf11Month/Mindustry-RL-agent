@@ -1,0 +1,98 @@
+% One-page project proposal, Deep Learning course (due 12 Nov 2026).
+% IEEE conference template (IEEEtran). Compile with pdflatex (e.g. on Overleaf).
+%
+% TODO before submitting:
+%  - Fill in both authors' names, department and e-mails.
+%  - Check it still fits on ONE page after your edits.
+%  - Decide whether to keep the sentence on sharing the oracle with the optimization course (Sec. V).
+%  - Add first-name initials for the Factoriax authors (only surnames were verified).
+
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath}
+\usepackage{cite}
+\usepackage{url}
+
+\begin{document}
+
+\title{Learning When to Build: A Spatial DQN over an\\ Exact Layout Optimizer in Mindustry}
+
+\author{\IEEEauthorblockN{Author One, Author Two}
+\IEEEauthorblockA{Department, University \quad \{author1, author2\}@example.com}}
+
+\maketitle
+
+\section{Problem and Idea}
+Mindustry is an open-source factory game on a tile grid: drills mine ore, conveyors carry items
+to a core, and production lines turn raw items into better ones (coal $\rightarrow$ graphite, which
+unlocks a drill that can mine titanium). A player constantly faces an \emph{investment-timing}
+problem: build a poor mine next to the core now, or save up for a rich deposit across the map whose
+conveyor line is not yet affordable. We study the factory side only (no combat) and split the
+problem as a human does: a learned agent decides \emph{what} and \emph{when} (an ore region, a
+production line, or \emph{wait}); an exact optimizer decides \emph{how} (drill positions and
+conveyor routes within the current budget).
+
+\section{Closest Work and Novelty}
+Learned agents in factory games fail at \emph{connecting} things. A Mindustry RL agent placing
+single tiles~\cite{mindustryai} does not beat a masked random policy and linked a drill to the core
+in 1 of 177 episodes; PPO in the Factorio-style Factoriax~\cite{factoriax} places machines but never
+builds a working factory; LLM agents in the Factorio Learning Environment~\cite{fle} lack spatial
+reasoning and invest short-sightedly. Tuned annealing matches or beats RL chip
+placement~\cite{cheng2023}, while learning \emph{which} sub-problem to give a solver pays
+off~\cite{l2d}. Concurrently, \cite{mindustryai} moved to a similar split using fixed templates
+found by a genetic algorithm, with no positive learned result and no budget or production model.
+To our knowledge, these are new:
+\textbf{(C1)} RL paired with an \emph{exact} optimizer (CP-SAT, LP, A*) that builds an
+instance-specific layout for each chosen region and budget in an automation game;
+\textbf{(C2)} a fully convolutional DQN with a per-tile Q-map plus a globally pooled
+\emph{wait} Q-value;
+\textbf{(C3)} tile embeddings computed from game attributes, tested zero-shot on unseen ore types;
+\textbf{(C4)} an exactly optimal schedule on small maps, so we report the policy's
+\emph{optimality gap}.
+Integer programming for drill placement exists~\cite{bryce}; we use it as a component. We also
+release a dataset of generated maps labelled with optimizer solutions.
+
+\section{Method}
+\textbf{Environment.} A steady-state flow simulator with constants from the Mindustry v160.7
+source (a drill on $n$ ore tiles yields $60n/(T{+}50h)$ items/s for drill time $T$, hardness $h$).
+Conveyors are capacitated edges; buildings discard unusable items, so belts never jam. The reward
+is the value-weighted items delivered to the core per decision step. Maps come from our
+noise-based generator, which mirrors the game's ore filters.
+\textbf{Oracle.} CP-SAT places drills (set packing with a knapsack budget), A* with a Manhattan
+heuristic routes conveyors, and an LP sizes production lines; results are cached per (region,
+budget level).
+\textbf{Agent.} Each tile type $k$ is embedded as $e_k=\mathrm{MLP}(\phi_k)$ from attributes
+$\phi_k$ (hardness, drill tier, liquid, recipe use), so unseen ores still get meaningful vectors;
+extra channels hold buildings, distance to core, inventory and time. A fully convolutional network
+outputs a masked per-tile Q-map pooled per region, as in spatial action maps~\cite{sam}, and
+$Q_{\text{wait}}$ from global pooling, like KataGo's pass head~\cite{katago}. We train Double
+DQN~\cite{dqn} with $n$-step returns and a semi-MDP discount $\gamma^{\Delta t}$.
+
+\section{Evaluation}
+Baselines: random valid actions, greedy return per cost, payback-time greedy, a build-order
+search~\cite{churchill2011} with the same oracle, and the exact optimum on small maps. We test on
+held-out maps and on unseen ores: titanium (interpolation) and thorium (extrapolation). Ablations:
+attribute embeddings vs.\ one-hot, Q-map vs.\ per-region scorer. Compute is reported for all.
+
+\section{Roadmap and Team}
+Team of two. Member~A: simulator, generator, dataset, oracle. Member~B: embeddings, DQN,
+baselines. Both: experiments and writing. The oracle is shared with an optimization-course
+project; the agent, embeddings and learning experiments are this project's contribution.
+\textbf{By 13 Dec:} simulator, generator, dataset, oracle, greedy baselines.
+\textbf{By the last lecture:} DQN on copper, lead, sand, coal and graphite vs.\ baselines.
+\textbf{Final paper:} zero-shot and ablation studies; silicon and power if time allows.
+
+\begin{thebibliography}{10}
+\footnotesize
+\bibitem{mindustryai} yamakajump, ``mindustry-ai,'' GitHub, 2026. \url{https://github.com/yamakajump/mindustry-ai}
+\bibitem{factoriax} Beurskens, Tomilin, and Sim\~{a}o, ``Factoriax,'' arXiv:2610.05569, 2026.
+\bibitem{fle} J. Hopkins, M. Bakler, and A. Khan, ``Factorio learning environment,'' arXiv:2503.09617, 2025.
+\bibitem{cheng2023} C.-K. Cheng \emph{et al.}, ``Assessment of reinforcement learning for macro placement,'' in \emph{Proc. ISPD}, 2023.
+\bibitem{l2d} S. Li, Z. Yan, and C. Wu, ``Learning to delegate for large-scale vehicle routing,'' in \emph{Proc. NeurIPS}, 2021.
+\bibitem{bryce} BryceStansfield, ``Mindustry-Optimizer,'' GitHub, 2020.
+\bibitem{sam} J. Wu \emph{et al.}, ``Spatial action maps for mobile manipulation,'' in \emph{Proc. RSS}, 2020.
+\bibitem{katago} D. J. Wu, ``Accelerating self-play learning in Go,'' arXiv:1902.10565, 2019.
+\bibitem{dqn} V. Mnih \emph{et al.}, ``Human-level control through deep reinforcement learning,'' \emph{Nature}, vol. 518, 2015.
+\bibitem{churchill2011} D. Churchill and M. Buro, ``Build order optimization in StarCraft,'' in \emph{Proc. AIIDE}, 2011.
+\end{thebibliography}
+
+\end{document}

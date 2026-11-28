@@ -1,0 +1,29 @@
+{
+  "_comment": "Hand-written production schematics (PLAN.md 5.3). Coordinates are [row, col] at rotation 0. Rates in items/s, power in power units/s, all from Mindustry v160.7 source. 'placeable' schematics have a physical footprint for the Tier 0 environment; the others are used only by the production-planning LP.",
+  "graphite": {
+    "placeable": true,
+    "size": [2, 4],
+    "blocks": [{"type": "graphite-press", "pos": [0, 1], "size": 2}],
+    "conveyors": [[0, 0], [0, 3]],
+    "input": {"pos": [0, 0], "item": "coal"},
+    "output": {"pos": [0, 3], "item": "graphite"},
+    "recipe": {"in": {"coal": 1.3333333}, "out": {"graphite": 0.6666667}},
+    "cost": {"copper": 77, "lead": 30},
+    "power": 0.0,
+    "_note": "graphite press: 2 coal -> 1 graphite per 90 ticks, 75 copper + 30 lead, no power; plus 2 conveyors"
+  },
+  "silicon": {
+    "placeable": false,
+    "recipe": {"in": {"coal": 1.5, "sand": 3.0}, "out": {"silicon": 1.5}},
+    "cost": {"copper": 30, "lead": 25},
+    "power": 30.0,
+    "_note": "silicon smelter: 1 coal + 2 sand -> 1 silicon per 40 ticks, 0.5 power/tick (Tier 1)"
+  },
+  "combustion-generator": {
+    "placeable": false,
+    "recipe": {"in": {"coal": 0.5}, "out": {}},
+    "cost": {"copper": 25, "lead": 15},
+    "power": -60.0,
+    "_note": "combustion generator: 1 power/tick, burns 0.5 flammable items/s (Tier 1)"
+  }
+}

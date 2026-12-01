@@ -10,3 +10,6 @@ cache/
 # Game data folder and run logs
 results/mindustry-data/
 *.log
+
+# Recorded demonstrations (regenerate with scripts/make_demos.py)
+demos/

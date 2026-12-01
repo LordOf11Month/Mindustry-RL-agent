@@ -11,6 +11,9 @@ from .sim import K_BELT, K_DRILL, K_JUNCTION, K_PRESS, MapData, World, load_mapd
 OBS_ITEMS = [C.COPPER, C.LEAD, C.GRAPHITE, C.SAND, C.COAL, C.TITANIUM]
 N_DYN = 7
 N_SCALARS = 2 * len(OBS_ITEMS) + 3
+# optional "rule information" (rule_info=True): what the optimizer offers in each region now
+N_DYN_RULE = 4  # cost-ratio score / best score, weighted items/s, copper cost, the rule's choice
+N_SCALARS_RULE = 2  # the rule would build the press now, the rule would wait now
 REWARD_SCALE = 1.0 / 1000.0
 
 
@@ -25,9 +28,13 @@ class MindustryEnv(gym.Env):
                  solver_kw: dict | None = None, map_kw: dict | None = None,
                  horizon: float = C.HORIZON_SECONDS, step_seconds: float = C.STEP_SECONDS,
                  fail_penalty: float = 0.05, shuffle: bool = True, merge: bool = True,
-                 maps: dict | None = None):
+                 maps: dict | None = None, rule_info: bool = False, safe: bool = False):
         """maps: optional dict shared by several environments, so they share map data and the
-        layout cache (used by vectorized training)."""
+        layout cache (used by vectorized training).
+        rule_info: add the cost-ratio rule's view to the observation (optimizer layouts per region).
+        safe: copper-first mask for agents: while copper income is zero, only copper regions can
+        be newly built (the same safety rule the rule baselines use)."""
+        self.rule_info, self.safe = rule_info, safe
         self.seeds = list(seeds)
         self.size = size
         self.map_kw = dict(map_kw or {}, size=size)
@@ -41,8 +48,8 @@ class MindustryEnv(gym.Env):
         self.action_space = spaces.Discrete(n + 2)
         self.observation_space = spaces.Dict({
             "tiles": spaces.Box(0, len(C.VOCAB), (3, size, size), dtype=np.int64),
-            "dyn": spaces.Box(0.0, 1.0, (N_DYN, size, size), dtype=np.float32),
-            "scalars": spaces.Box(0.0, 10.0, (N_SCALARS,), dtype=np.float32),
+            "dyn": spaces.Box(0.0, 1.0, (n_dyn(rule_info), size, size), dtype=np.float32),
+            "scalars": spaces.Box(0.0, 10.0, (n_scalars(rule_info),), dtype=np.float32),
         })
 
     # -- maps ---------------------------------------------------------------------------
@@ -105,6 +112,15 @@ class MindustryEnv(gym.Env):
         """Regions that can be chosen now: new ones to build, built ones to upgrade."""
         return self.world.region_mask() | self.world.upgrade_mask()
 
+    def agent_region_mask(self, safe: bool | None = None):
+        """region_mask, plus the copper-first rule if `safe` (default: the env setting)."""
+        mask = self.region_mask()
+        if (self.safe if safe is None else safe) and self.world.rates[C.COPPER] <= 0:
+            for rid in np.nonzero(mask)[0]:
+                if not self.world.built[rid] and self.md.regions[rid].item != C.COPPER:
+                    mask[rid] = False
+        return mask
+
     def region_action(self, rid: int) -> int:
         y, x = self.md.regions[rid].tiles[0]
         return int(y) * self.size + int(x)
@@ -124,6 +140,9 @@ class MindustryEnv(gym.Env):
                 "map_seed": self.map_seed}
 
     def _obs(self):
+        return self.obs_for(self.rule_info)
+
+    def obs_for(self, rule_info: bool):
         w, md = self.world, self.md
         H, W = md.gmap.shape
         dyn = np.zeros((N_DYN, H, W), dtype=np.float32)
@@ -142,4 +161,36 @@ class MindustryEnv(gym.Env):
         rates = w.rates[OBS_ITEMS] / C.CONVEYOR_CAPACITY / 2
         extra = [w.t / self.horizon, len(w.free_ports()) / 12.0, float(w.press_possible())]
         scalars = np.concatenate([inv, rates, extra]).astype(np.float32)
+        if rule_info:
+            dyn, scalars = self._rule_obs(dyn, scalars)
         return {"tiles": self._tiles.copy(), "dyn": dyn, "scalars": scalars}
+
+    def _rule_obs(self, dyn, scalars):
+        """Append the cost-ratio rule's view: for each region it could build or upgrade now, the
+        optimizer's layout (weighted items/s, copper cost), its score relative to the best one, and
+        which action the rule itself would take."""
+        from .baselines import _press_rule, cost_ratio_ranking
+        rank = cost_ratio_ranking(self)
+        H, W = dyn.shape[1:]
+        extra = np.zeros((N_DYN_RULE, H, W), dtype=np.float32)
+        rm = self.md.region_map
+        if rank:
+            best = rank[0][0]
+            for ratio, rid, wrate, cost in rank:
+                m = rm == rid
+                extra[0][m] = ratio / best
+                extra[1][m] = min(wrate / 25.0, 1.0)
+                extra[2][m] = min(cost / 300.0, 1.0)
+        press = _press_rule(self)
+        if rank and not press:
+            extra[3][rm == rank[0][1]] = 1.0
+        flags = np.array([float(press), float(not press and not rank)], dtype=np.float32)
+        return np.concatenate([dyn, extra]), np.concatenate([scalars, flags])
+
+
+def n_dyn(rule_info: bool) -> int:
+    return N_DYN + (N_DYN_RULE if rule_info else 0)
+
+
+def n_scalars(rule_info: bool) -> int:
+    return N_SCALARS + (N_SCALARS_RULE if rule_info else 0)

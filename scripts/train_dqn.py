@@ -2,6 +2,7 @@
 
     python scripts/train_dqn.py --mode feature --out results/dqn_feature
     python scripts/train_dqn.py --mode learned --no-titanium --out results/hidden_learned   # hidden-ore run
+    python scripts/train_dqn.py --mode learned --rule-info --safe --demos demos/*.npz --out results/dqfd_learned
 """
 import argparse
 import sys
@@ -21,7 +22,15 @@ if __name__ == "__main__":
     ap.add_argument("--train-seeds", default="0-39")
     ap.add_argument("--val-seeds", default="40-47")
     ap.add_argument("--no-titanium", action="store_true", help="train on maps without titanium")
+    ap.add_argument("--rule-info", action="store_true", help="observe the optimizer's layouts per region")
+    ap.add_argument("--safe", action="store_true", help="copper-first action mask")
+    ap.add_argument("--demos", nargs="*", default=None, help="demonstration files (scripts/make_demos.py)")
+    ap.add_argument("--pretrain-steps", type=int, default=5000)
+    ap.add_argument("--demo-frac", type=float, default=0.25)
+    ap.add_argument("--eps-start", type=float, default=None, help="default 1.0, or 0.2 with demos")
     a = ap.parse_args()
     rng = lambda s: list(range(int(s.split("-")[0]), int(s.split("-")[1]) + 1))
     train(rng(a.train_seeds), rng(a.val_seeds), a.out, mode=a.mode, steps=a.steps, seed=a.seed, n_envs=a.envs,
-          map_kw={"titanium": False} if a.no_titanium else None)
+          map_kw={"titanium": False} if a.no_titanium else None, rule_info=a.rule_info, safe=a.safe,
+          demos=a.demos, pretrain_steps=a.pretrain_steps if a.demos else 0, demo_frac=a.demo_frac,
+          eps_start=a.eps_start if a.eps_start is not None else (0.2 if a.demos else 1.0))

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory Planner — Play</title>
+<style>
+  :root { --bg:#16181c; --panel:#1f2228; --line:#30343c; --text:#e6e6e6; --muted:#9aa0a8; --accent:#f0c94a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+  main { display:flex; gap:16px; padding:16px; flex-wrap:wrap; }
+  canvas { background:#2b2f36; border:1px solid var(--line); image-rendering:pixelated; max-width:100%; }
+  .side { flex:1; min-width:340px; display:flex; flex-direction:column; gap:12px; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; }
+  h2 { margin:0 0 6px; font-size:13px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .big { font-size:22px; font-weight:700; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:3px 6px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  tr.opt:hover, tr.opt.sel { background:#2c3440; cursor:pointer; }
+  button { background:#2f3640; color:var(--text); border:1px solid #445; border-radius:4px; padding:5px 10px; cursor:pointer; font:inherit; }
+  button:hover { background:#3a4350; }
+  button.go { background:#3c5a2e; border-color:#5a8a44; }
+  button:disabled { opacity:.4; cursor:default; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+  .muted { color:var(--muted); }
+  #log { font-family:ui-monospace, monospace; font-size:12px; white-space:pre-line; color:var(--muted); }
+  input { width:70px; background:#111; color:var(--text); border:1px solid #445; border-radius:4px; padding:4px; }
+  .result td:first-child { text-align:left; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <canvas id="map" width="576" height="576"></canvas>
+    <div class="muted" id="legend" style="margin-top:6px"></div>
+  </div>
+  <div class="side">
+    <div class="box row" style="justify-content:space-between">
+      <div><h2>Time</h2><div class="big" id="time"></div></div>
+      <div><h2>Score</h2><div class="big" id="score"></div></div>
+      <div><h2>Map</h2><div class="row"><input id="mapin" type="number" min="0" max="63"><button id="newbtn">New game</button></div></div>
+    </div>
+    <div class="box" id="resultbox" style="display:none"><h2>Game over</h2><table class="result" id="result"></table></div>
+    <div class="box"><h2>Core</h2><table id="inv"></table></div>
+    <div class="box">
+      <h2>Your move <span class="muted" style="text-transform:none">— hover a row to see the layout on the map</span></h2>
+      <div class="row" style="margin-bottom:8px">
+        <button id="wait">Wait 30 s</button>
+        <button id="press">Build graphite press (75 Cu, 30 Pb)</button>
+      </div>
+      <table id="opts"></table>
+    </div>
+    <div class="box"><h2>Last moves</h2><div id="log"></div></div>
+  </div>
+</main>
+<script>
+const COLORS = {copper:"#d98a4e", lead:"#9a8bc4", graphite:"#777", sand:"#d8c590", coal:"#4a4a4a", titanium:"#7cb7e0", thorium:"#c46a8a"};
+const cv = document.getElementById("map"), ctx = cv.getContext("2d");
+let S = null, hover = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  S = await r.json(); render();
+}
+
+function draw() {
+  const n = S.w, px = Math.floor(cv.width / n);
+  ctx.fillStyle = "#2b2f36"; ctx.fillRect(0, 0, cv.width, cv.height);
+  for (let y = 0; y < S.h; y++) for (let x = 0; x < S.w; x++) {
+    let c = null;
+    if (S.wall[y][x]) c = "#111316";
+    else if (S.water[y][x]) c = "#1f3b5c";
+    else if (S.res[y][x] >= 0) c = COLORS[S.items[S.res[y][x]]];
+    if (c) { ctx.fillStyle = c; ctx.globalAlpha = S.res[y][x] >= 0 && !S.wall[y][x] ? 0.45 : 1; ctx.fillRect(x * px, y * px, px, px); ctx.globalAlpha = 1; }
+  }
+  // region outlines
+  ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 1;
+  const rm = S.region_map;
+  for (let y = 0; y < S.h; y++) for (let x = 0; x < S.w; x++) {
+    const r = rm[y][x]; if (r < 0) continue;
+    if (y === 0 || rm[y-1][x] !== r) line(x, y, x+1, y, px);
+    if (y === S.h-1 || rm[y+1][x] !== r) line(x, y+1, x+1, y+1, px);
+    if (x === 0 || rm[y][x-1] !== r) line(x, y, x, y+1, px);
+    if (x === S.w-1 || rm[y][x+1] !== r) line(x+1, y, x+1, y+1, px);
+  }
+  // core
+  ctx.fillStyle = "#f0c94a"; ctx.fillRect(S.core[1] * px, S.core[0] * px, 3 * px, 3 * px);
+  // built blocks
+  for (const p of S.placed) {
+    if (p.b.endsWith("drill") || p.b === "graphite-press") {
+      ctx.fillStyle = p.b === "graphite-press" ? "#eeeeee" : p.b.startsWith("pneumatic") ? "#3d6fb0" : "#7a5230";
+      ctx.fillRect(p.x * px + 1, p.y * px + 1, 2 * px - 2, 2 * px - 2);
+    } else {
+      ctx.fillStyle = p.b === "junction" ? "#c8c8c8" : "#8d939c";
+      ctx.fillRect(p.x * px + px * 0.25, p.y * px + px * 0.25, px * 0.5, px * 0.5);
+    }
+  }
+  // preview of the hovered option
+  if (hover) {
+    ctx.strokeStyle = "#f0c94a"; ctx.lineWidth = 2;
+    for (const [y, x] of hover.drills) ctx.strokeRect(x * px + 1, y * px + 1, 2 * px - 2, 2 * px - 2);
+    ctx.fillStyle = "rgba(240,201,74,0.7)";
+    for (const [y, x] of hover.belts) ctx.fillRect(x * px + px * 0.3, y * px + px * 0.3, px * 0.4, px * 0.4);
+  }
+  // region numbers
+  ctx.font = `bold ${Math.max(9, px)}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const r of S.regions) {
+    ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillText(r.rid, r.cx * px + px / 2 + 1, r.cy * px + px / 2 + 1);
+    ctx.fillStyle = r.built ? "#9fe07a" : "#ffffff"; ctx.fillText(r.rid, r.cx * px + px / 2, r.cy * px + px / 2);
+  }
+}
+function line(x0, y0, x1, y1, px) { ctx.beginPath(); ctx.moveTo(x0 * px, y0 * px); ctx.lineTo(x1 * px, y1 * px); ctx.stroke(); }
+
+function fmtTime(t) { return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`; }
+
+function render() {
+  document.getElementById("time").textContent = `${fmtTime(S.t)} / ${fmtTime(S.horizon)}`;
+  document.getElementById("score").textContent = S.score.toLocaleString();
+  document.getElementById("mapin").value = S.map;
+  const items = Object.keys(COLORS).filter(k => k in S.inv || k in S.rates);
+  document.getElementById("inv").innerHTML = "<tr><th>Item</th><th></th><th>Stock</th><th>Income /s</th></tr>" +
+    items.map(k => `<tr><td><span class="dot" style="background:${COLORS[k]}"></span>${k}</td><td></td><td>${S.inv[k] ?? 0}</td><td>${S.rates[k] ?? 0}</td></tr>`).join("") +
+    `<tr><td>presses</td><td></td><td>${S.presses}</td><td></td></tr>`;
+  const o = document.getElementById("opts");
+  o.innerHTML = "<tr><th>Region</th><th>Action</th><th>+items/s</th><th>+value/s</th><th>Copper</th><th>Graphite</th><th>value per 100 Cu</th></tr>" +
+    (S.options.length ? "" : `<tr><td colspan="7" class="muted">${S.done ? "" : "Nothing affordable now — wait or build a press."}</td></tr>`) +
+    S.options.map((p, i) => `<tr class="opt" data-i="${i}"><td><span class="dot" style="background:${COLORS[p.item]}"></span>${p.rid} ${p.item}</td>` +
+      `<td><button class="go" data-i="${i}">${p.kind === "new" ? "Build" : "Upgrade"}</button></td><td>${p.rate}</td><td>${p.value}</td><td>${p.copper}</td><td>${p.graphite}</td><td>${p.per_copper}</td></tr>`).join("");
+  o.querySelectorAll("tr.opt").forEach(tr => {
+    tr.onmouseenter = () => { hover = S.options[tr.dataset.i]; draw(); };
+    tr.onmouseleave = () => { hover = null; draw(); };
+  });
+  o.querySelectorAll("button.go").forEach(b => b.onclick = () => { hover = null; api("/api/act", {a: S.options[b.dataset.i].rid}); });
+  document.getElementById("wait").disabled = S.done;
+  document.getElementById("press").disabled = !S.press;
+  document.getElementById("log").textContent = S.log.join("\n");
+  const rb = document.getElementById("resultbox");
+  rb.style.display = S.done ? "" : "none";
+  if (S.done) {
+    const names = {score:"You", rule:"Cost-ratio rule", "old DQN":"Old DQN agent", lookahead:"Lookahead (search)", ceiling:"Ceiling (upper bound)"};
+    document.getElementById("result").innerHTML = Object.entries(S.result).sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `<tr><td>${names[k] ?? k}</td><td>${v.toLocaleString()}</td></tr>`).join("");
+  }
+  document.getElementById("legend").innerHTML = Object.entries(COLORS).filter(([k]) => k !== "graphite" && k !== "thorium")
+    .map(([k, c]) => `<span class="dot" style="background:${c}"></span>${k}`).join(" &nbsp; ") +
+    ` &nbsp; <span class="dot" style="background:#f0c94a"></span>core &nbsp; brown = mechanical drill, blue = pneumatic, white = press`;
+  draw();
+}
+
+document.getElementById("wait").onclick = () => api("/api/act", {a: "wait"});
+document.getElementById("press").onclick = () => api("/api/act", {a: "press"});
+document.getElementById("newbtn").onclick = () => api("/api/new", {map: +document.getElementById("mapin").value});
+api("/api/state");
+</script>
+</body>
+</html>

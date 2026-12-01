@@ -21,19 +21,30 @@ if __name__ == "__main__":
     ap.add_argument("--agents", nargs="*", default=[], help="name=checkpoint ...")
     ap.add_argument("--out", default="results/eval.csv")
     ap.add_argument("--random-repeats", type=int, default=5)
+    ap.add_argument("--lookahead", action="store_true", help="also run the rollout lookahead teacher (slow)")
+    ap.add_argument("--lookahead-agent", default=None, help="name of an agent to use inside the lookahead")
+    ap.add_argument("--no-static", action="store_true", help="skip the static reference")
     a = ap.parse_args()
     lo, hi = (int(v) for v in a.seeds.split("-"))
     seeds = list(range(lo, hi + 1))
     env = MindustryEnv(seeds)
     policies = dict(POLICIES)
+    if a.lookahead:
+        from mdplan.lookahead import lookahead_policy
+        policies["lookahead"] = lookahead_policy
     if a.agents:
         from mdplan.dqn import load_agent
         for spec in a.agents:
             name, path = spec.split("=")
             policies["dqn_" + name] = load_agent(path).policy
+    if a.lookahead_agent:
+        from mdplan.lookahead import agent_lookahead
+        policies["lookahead_" + a.lookahead_agent] = agent_lookahead(policies["dqn_" + a.lookahead_agent])
     rows = []
     for s in seeds:
-        row = {"map": s, "regions": len(env.mapdata(s).regions), "static_optimum": static_optimum(env.mapdata(s))}
+        row = {"map": s, "regions": len(env.mapdata(s).regions)}
+        if not a.no_static:
+            row["static_optimum"] = static_optimum(env.mapdata(s))
         for name, pol in policies.items():
             reps = a.random_repeats if name == "random" else 1
             row[name] = float(np.mean([run_episode(env, pol, map_seed=s, seed=k)[0] for k in range(reps)]))
@@ -51,7 +62,7 @@ if __name__ == "__main__":
     print("\nmean total weighted value over", len(seeds), "held-out maps")
     best_rule = max(mean[k] for k in POLICIES)
     for k in names:
-        wins = "" if not k.startswith("dqn") else \
+        wins = "" if not (k.startswith("dqn") or k.startswith("lookahead")) else \
             f"   beats cost_ratio on {sum(r[k] > r['cost_ratio'] for r in rows)}/{len(rows)} maps"
         print(f"  {k:16s} {mean[k]:10.0f}   {mean[k] / best_rule:6.2f} x best rule{wins}")
     print("wrote", a.out)

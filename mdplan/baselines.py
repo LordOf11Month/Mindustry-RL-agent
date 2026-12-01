@@ -46,29 +46,39 @@ def greedy_policy(env):
     return env.region_action(int(rid))
 
 
-def cost_ratio_policy(env):
-    """Build where (weighted output per second) / copper cost is highest, using the optimizer's
-    actual layout for the current budget; new regions and upgrades of built ones compete.
-    Wait if nothing is affordable."""
-    if _press_rule(env):
-        return env.PRESS
-    best, best_ratio = None, 0.0
+def cost_ratio_ranking(env):
+    """All options the cost-ratio rule considers, best first: list of
+    (ratio, region id, weighted items/s gained, copper cost).
+    New regions score (weighted output per second) / copper cost of the optimizer's actual layout
+    for the current budget; upgrades of built regions score gain / extra copper."""
+    out = []
     for rid in _candidates(env):
         lay = env.world.preview(int(rid))
         if lay.empty:
             continue
         ratio = lay.rate * C.REWARD_VEC[lay.item] / max(lay.cost_cu + env.world.min_ext(int(rid)), 1)
-        if ratio > best_ratio:
-            best, best_ratio = int(rid), ratio
+        if ratio > 0:
+            out.append((ratio, int(rid), lay.rate * C.REWARD_VEC[lay.item], lay.cost_cu + env.world.min_ext(int(rid))))
     for rid in np.nonzero(env.world.upgrade_mask())[0]:  # upgrades compete on the same ratio
         lay = env.world.preview_upgrade(int(rid))
         if lay is None:
             continue
         gain = lay.rate - env.world.lines[env.world.line_of(int(rid))].rate
         ratio = gain * C.REWARD_VEC[lay.item] / max(lay.inc_cu, 1)
-        if ratio > best_ratio:
-            best, best_ratio = int(rid), ratio
-    return env.WAIT if best is None else env.region_action(best)
+        if ratio > 0:
+            out.append((ratio, int(rid), gain * C.REWARD_VEC[lay.item], lay.inc_cu))
+    out.sort(key=lambda t: -t[0])
+    return out
+
+
+def cost_ratio_policy(env):
+    """Build where (weighted output per second) / copper cost is highest, using the optimizer's
+    actual layout for the current budget; new regions and upgrades of built ones compete.
+    Wait if nothing is affordable."""
+    if _press_rule(env):
+        return env.PRESS
+    rank = cost_ratio_ranking(env)
+    return env.WAIT if not rank else env.region_action(rank[0][1])
 
 
 def static_optimum(md, horizon: float = C.HORIZON_SECONDS, merge: bool = True) -> float:

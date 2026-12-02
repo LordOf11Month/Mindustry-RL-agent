@@ -13,3 +13,6 @@ results/mindustry-data/
 
 # Recorded demonstrations (regenerate with scripts/make_demos.py)
 demos/
+
+# Value-network training data (regenerate with scripts/make_value_data.py)
+data_value/

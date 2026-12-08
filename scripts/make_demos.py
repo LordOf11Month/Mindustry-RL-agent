@@ -28,12 +28,18 @@ if __name__ == "__main__":
     ap.add_argument("--seeds", default="0-39")
     ap.add_argument("--episodes", type=int, default=1, help="episodes per map")
     ap.add_argument("--noise", type=float, default=0.0)
+    ap.add_argument("--driver", default=None,
+                    help="DAgger: a checkpoint whose moves are played; the teacher only labels the states")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     lo, hi = (int(v) for v in a.seeds.split("-"))
     teacher = TEACHERS[a.teacher]
     env = MindustryEnv(range(lo, hi + 1), rule_info=True, safe=True)
     rng = random.Random(lo)
+    driver = None
+    if a.driver:
+        from mdplan.dqn import load_agent
+        driver = load_agent(a.driver, device="cpu")
     cols = {k: [] for k in ("seed", "dyn", "sc", "mask", "a", "ae", "r", "dyn2", "sc2", "mask2", "d")}
     t0 = time.time()
     for s in range(lo, hi + 1):
@@ -45,7 +51,12 @@ if __name__ == "__main__":
                 ae = from_env_action(env, teacher(env))
                 if not mask[ae]:  # the teacher may pick what the agent's mask forbids
                     ae = -1
-                act = ae if ae >= 0 and rng.random() >= a.noise else int(rng.choice(np.nonzero(mask)[0].tolist()))
+                if rng.random() < a.noise:
+                    act = int(rng.choice(np.nonzero(mask)[0].tolist()))
+                elif driver is not None:
+                    act = driver.act(env, obs)
+                else:
+                    act = ae if ae >= 0 else int(rng.choice(np.nonzero(mask)[0].tolist()))
                 obs2, r, done, _, _ = env.step(to_env_action(env, act))
                 for k, v in (("seed", s), ("dyn", np.round(obs["dyn"] * 255).astype(np.uint8)), ("sc", obs["scalars"]),
                              ("mask", mask), ("a", act), ("ae", ae), ("r", r),

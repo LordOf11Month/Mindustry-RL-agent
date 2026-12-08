@@ -28,9 +28,10 @@ if __name__ == "__main__":
     ap.add_argument("--pretrain-steps", type=int, default=5000)
     ap.add_argument("--demo-frac", type=float, default=0.25)
     ap.add_argument("--eps-start", type=float, default=None, help="default 1.0, or 0.2 with demos")
+    ap.add_argument("--init", default=None, help="start from this checkpoint")
     a = ap.parse_args()
     rng = lambda s: list(range(int(s.split("-")[0]), int(s.split("-")[1]) + 1))
     train(rng(a.train_seeds), rng(a.val_seeds), a.out, mode=a.mode, steps=a.steps, seed=a.seed, n_envs=a.envs,
           map_kw={"titanium": False} if a.no_titanium else None, rule_info=a.rule_info, safe=a.safe,
           demos=a.demos, pretrain_steps=a.pretrain_steps if a.demos else 0, demo_frac=a.demo_frac,
-          eps_start=a.eps_start if a.eps_start is not None else (0.2 if a.demos else 1.0))
+          eps_start=a.eps_start if a.eps_start is not None else (0.2 if a.demos else 1.0), init=a.init)

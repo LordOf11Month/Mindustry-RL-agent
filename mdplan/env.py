@@ -15,6 +15,7 @@ N_SCALARS = 2 * len(OBS_ITEMS) + 3
 N_DYN_RULE = 4  # cost-ratio score / best score, weighted items/s, copper cost, the rule's choice
 N_SCALARS_RULE = 2  # the rule would build the press now, the rule would wait now
 REWARD_SCALE = 1.0 / 1000.0
+MAX_WAIT_STREAK = 3  # safe mask: waits in a row while something could be built (teacher's max is 3)
 
 
 class MindustryEnv(gym.Env):
@@ -83,12 +84,17 @@ class MindustryEnv(gym.Env):
         self.md = self.mapdata(self.map_seed)
         self.world = World(self.md, merge=self.merge)
         self.total_value = 0.0
+        self.wait_streak = 0  # waits in a row while a region could have been built or upgraded
         self._tiles = self.static_obs(self.map_seed)
         return self._obs(), self._info()
 
     def step(self, action: int):
         w, n = self.world, self.size * self.size
         action = int(action)
+        if action == self.WAIT and self.region_mask().any():
+            self.wait_streak += 1
+        else:
+            self.wait_streak = 0
         ok, built = True, None
         if action == self.PRESS:
             ok = w.build_press()

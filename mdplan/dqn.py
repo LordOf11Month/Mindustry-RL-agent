@@ -12,7 +12,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from . import constants as C
-from .env import N_DYN, N_SCALARS, MindustryEnv, n_dyn, n_scalars
+from .env import MAX_WAIT_STREAK, N_DYN, N_SCALARS, MindustryEnv, n_dyn, n_scalars
 
 R_MAX = 40  # maximum number of regions per map the network output is padded to
 N_ACT = R_MAX + 2  # regions, wait, press
@@ -97,6 +97,8 @@ def valid_mask(env, safe: bool | None = None) -> np.ndarray:
     m[:len(rm)] = rm
     m[A_WAIT] = True
     m[A_PRESS] = env.world.press_possible()
+    if (env.safe if safe is None else safe) and getattr(env, "wait_streak", 0) >= MAX_WAIT_STREAK and m[:A_WAIT].any():
+        m[A_WAIT] = False  # no endless waiting while something can be built
     return m
 
 
@@ -216,7 +218,7 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
           gamma=0.99, lr=3e-4, batch=32, buffer=30000, eps_end=0.05, eps_frac=0.6, target_every=1000,
           update_every=2, warmup=2000, eval_every=5000, dim=16, device=None, log=print,
           n_envs=8, amp=True, rule_info=False, safe=False, demos=None, pretrain_steps=0,
-          demo_frac=0.25, margin=0.8, lam=1.0, eps_start=1.0):
+          demo_frac=0.25, margin=0.8, lam=1.0, eps_start=1.0, init=None):
     """Double DQN with experience replay and a target network.
 
     Vectorized: n_envs environments run in one process and share the map data and layout cache.
@@ -245,6 +247,8 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
     val_env = MindustryEnv(val_seeds, map_kw=map_kw, **flags)
     nd, ns = n_dyn(rule_info), n_scalars(rule_info)
     net, tgt = QNet(mode, dim, n_dyn=nd, n_sc=ns).to(device), QNet(mode, dim, n_dyn=nd, n_sc=ns).to(device)
+    if init is not None:  # continue from an earlier checkpoint (same mode and inputs)
+        net.load_state_dict(torch.load(init, map_location=device)["model"])
     tgt.load_state_dict(net.state_dict())
     opt = torch.optim.Adam(net.parameters(), lr=lr)
     scaler = torch.amp.GradScaler("cuda", enabled=amp)

@@ -29,13 +29,15 @@ class MindustryEnv(gym.Env):
                  solver_kw: dict | None = None, map_kw: dict | None = None,
                  horizon: float = C.HORIZON_SECONDS, step_seconds: float = C.STEP_SECONDS,
                  fail_penalty: float = 0.05, shuffle: bool = True, merge: bool = True,
-                 maps: dict | None = None, rule_info: bool = False, safe: bool = False):
+                 maps: dict | None = None, rule_info: bool = False, safe: bool = False,
+                 rule_params: dict | None = None):
         """maps: optional dict shared by several environments, so they share map data and the
         layout cache (used by vectorized training).
         rule_info: add the cost-ratio rule's view to the observation (optimizer layouts per region).
         safe: copper-first mask for agents: while copper income is zero, only copper regions can
         be newly built (the same safety rule the rule baselines use)."""
         self.rule_info, self.safe = rule_info, safe
+        self.rule_params = rule_params  # rule information from the tuned rule (mdplan/tuned_rule.py)
         self.seeds = list(seeds)
         self.size = size
         self.map_kw = dict(map_kw or {}, size=size)
@@ -176,7 +178,14 @@ class MindustryEnv(gym.Env):
         optimizer's layout (weighted items/s, copper cost), its score relative to the best one, and
         which action the rule itself would take."""
         from .baselines import _press_rule, cost_ratio_ranking
-        rank = cost_ratio_ranking(self)
+        if self.rule_params is not None:
+            from .tuned_rule import DEFAULT, tuned_ranking
+            p = {**DEFAULT, **self.rule_params}
+            rank = tuned_ranking(self, p)
+            press = self.world.n_presses < p["presses"] and self.world.press_possible()
+        else:
+            rank = cost_ratio_ranking(self)
+            press = _press_rule(self)
         H, W = dyn.shape[1:]
         extra = np.zeros((N_DYN_RULE, H, W), dtype=np.float32)
         rm = self.md.region_map
@@ -187,7 +196,6 @@ class MindustryEnv(gym.Env):
                 extra[0][m] = ratio / best
                 extra[1][m] = min(wrate / 25.0, 1.0)
                 extra[2][m] = min(cost / 300.0, 1.0)
-        press = _press_rule(self)
         if rank and not press:
             extra[3][rm == rank[0][1]] = 1.0
         flags = np.array([float(press), float(not press and not rank)], dtype=np.float32)

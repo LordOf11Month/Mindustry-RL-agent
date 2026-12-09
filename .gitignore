@@ -16,3 +16,4 @@ demos/
 
 # Value-network training data (regenerate with scripts/make_value_data.py)
 data_value/
+demos_val/

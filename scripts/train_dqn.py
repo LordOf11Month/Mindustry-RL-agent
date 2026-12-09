@@ -5,6 +5,7 @@
     python scripts/train_dqn.py --mode learned --rule-info --safe --demos demos/*.npz --out results/dqfd_learned
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -29,9 +30,18 @@ if __name__ == "__main__":
     ap.add_argument("--demo-frac", type=float, default=0.25)
     ap.add_argument("--eps-start", type=float, default=None, help="default 1.0, or 0.2 with demos")
     ap.add_argument("--init", default=None, help="start from this checkpoint")
+    ap.add_argument("--augment", action="store_true", help="random rotations / mirrors of the map")
+    ap.add_argument("--width", type=int, default=32, help="channels of the convolutional body")
+    ap.add_argument("--bc", action="store_true", help="pure behaviour cloning (cross-entropy) on the demos")
+    ap.add_argument("--pretrain-eval-every", type=int, default=0,
+                    help="also evaluate on the validation maps every N demonstration updates")
+    ap.add_argument("--rule-params", default=None,
+                    help="json file with 'best' (scripts/tune_rule.py): rule information from the tuned rule")
     a = ap.parse_args()
-    rng = lambda s: list(range(int(s.split("-")[0]), int(s.split("-")[1]) + 1))
+    def rng(s):  # "0-39" or "0-39,100-219"
+        return [m for part in s.split(",") for m in range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1)]
     train(rng(a.train_seeds), rng(a.val_seeds), a.out, mode=a.mode, steps=a.steps, seed=a.seed, n_envs=a.envs,
           map_kw={"titanium": False} if a.no_titanium else None, rule_info=a.rule_info, safe=a.safe,
           demos=a.demos, pretrain_steps=a.pretrain_steps if a.demos else 0, demo_frac=a.demo_frac,
-          eps_start=a.eps_start if a.eps_start is not None else (0.2 if a.demos else 1.0), init=a.init)
+          eps_start=a.eps_start if a.eps_start is not None else (0.2 if a.demos else 1.0), init=a.init, pretrain_eval_every=a.pretrain_eval_every, bc=a.bc, augment=a.augment, width=a.width,
+          rule_params=json.loads(Path(a.rule_params).read_text())["best"] if a.rule_params else None)

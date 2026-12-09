@@ -117,8 +117,9 @@ def from_env_action(env, a: int) -> int:
 class Agent:
     """Wraps a QNet for acting; caches the static tensors of each map."""
 
-    def __init__(self, net: QNet, device, rule_info: bool = False, safe: bool = False):
+    def __init__(self, net: QNet, device, rule_info: bool = False, safe: bool = False, rule_params=None):
         self.net, self.device = net, device
+        self.rule_params = rule_params
         self.rule_info, self.safe = rule_info, safe
         self._static = {}
 
@@ -149,6 +150,7 @@ class Agent:
 
     def policy(self, env):
         """Greedy policy in the form used by baselines.run_episode."""
+        env.rule_params = self.rule_params  # the rule information this network was trained with
         return to_env_action(env, self.act(env, env.obs_for(self.rule_info)))
 
 
@@ -218,7 +220,8 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
           gamma=0.99, lr=3e-4, batch=32, buffer=30000, eps_end=0.05, eps_frac=0.6, target_every=1000,
           update_every=2, warmup=2000, eval_every=5000, dim=16, device=None, log=print,
           n_envs=8, amp=True, rule_info=False, safe=False, demos=None, pretrain_steps=0,
-          demo_frac=0.25, margin=0.8, lam=1.0, eps_start=1.0, init=None):
+          demo_frac=0.25, margin=0.8, lam=1.0, eps_start=1.0, init=None, rule_params=None,
+          pretrain_eval_every=0, bc=False, augment=False, width=32):
     """Double DQN with experience replay and a target network.
 
     Vectorized: n_envs environments run in one process and share the map data and layout cache.
@@ -242,11 +245,11 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     maps: dict = {}
-    flags = dict(rule_info=rule_info, safe=safe)
+    flags = dict(rule_info=rule_info, safe=safe, rule_params=rule_params)
     envs = [MindustryEnv(train_seeds, map_kw=map_kw, maps=maps, **flags) for _ in range(n_envs)]
     val_env = MindustryEnv(val_seeds, map_kw=map_kw, **flags)
     nd, ns = n_dyn(rule_info), n_scalars(rule_info)
-    net, tgt = QNet(mode, dim, n_dyn=nd, n_sc=ns).to(device), QNet(mode, dim, n_dyn=nd, n_sc=ns).to(device)
+    net, tgt = (QNet(mode, dim, width, n_dyn=nd, n_sc=ns).to(device), QNet(mode, dim, width, n_dyn=nd, n_sc=ns).to(device))
     if init is not None:  # continue from an earlier checkpoint (same mode and inputs)
         net.load_state_dict(torch.load(init, map_location=device)["model"])
     tgt.load_state_dict(net.state_dict())
@@ -259,9 +262,10 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
     rmap_all = torch.stack([b for _, b in stat])
     rb = Replay(buffer, envs[0].size, nd, ns)
     demo = Replay.from_demos(demos, seed_idx, envs[0].size) if demos else None
-    meta = {"mode": mode, "dim": dim, "rule_info": rule_info, "safe": safe, "n_dyn": nd, "n_sc": ns}
+    meta = {"mode": mode, "dim": dim, "rule_info": rule_info, "safe": safe, "n_dyn": nd, "n_sc": ns,
+            "rule_params": rule_params, "width": width}
     rng = random.Random(seed)
-    rows, best_val, ep_vals, losses = [], -1.0, [], []
+    rows, best_val, ep_vals, losses, accs = [], -1.0, [], [], []
     obs = [e.reset(seed=seed + i)[0] for i, e in enumerate(envs)]
     masks = [valid_mask(e) for e in envs]
 
@@ -270,15 +274,28 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
         cols = [torch.cat(c) for c in zip(*[b for b, _ in parts])]
         m, dyn, sc, act, rew, dyn2, sc2, dn, mask2, mask, ae = cols
         is_demo = torch.cat([torch.full((len(b[0]),), d, device=device) for b, d in parts])
+        tiles_b, rmap_b = tiles_all[m], rmap_all[m]
+        if augment:  # the game has no preferred direction: random rotation / mirror of the whole map
+            k, flip = random.randrange(4), random.random() < 0.5
+            def tf(x):
+                x = torch.rot90(x, k, (-2, -1))
+                return torch.flip(x, (-1,)) if flip else x
+            tiles_b, dyn, rmap_b, dyn2 = tf(tiles_b), tf(dyn), tf(rmap_b), tf(dyn2)
         with torch.autocast("cuda", enabled=amp):
-            q_all = net(tiles_all[m], dyn, sc, rmap_all[m])[0].float()
+            q_all = net(tiles_b, dyn, sc, rmap_b)[0].float()
             qv = q_all.gather(1, act[:, None]).squeeze(1)
             with torch.no_grad():
-                qn = net(tiles_all[m], dyn2, sc2, rmap_all[m])[0].float().masked_fill(~mask2, -1e9)
-                qt = tgt(tiles_all[m], dyn2, sc2, rmap_all[m])[0].float()
+                qn = net(tiles_b, dyn2, sc2, rmap_b)[0].float().masked_fill(~mask2, -1e9)
+                qt = tgt(tiles_b, dyn2, sc2, rmap_b)[0].float()
                 y = rew + gamma * (1 - dn) * qt.gather(1, qn.argmax(1, keepdim=True)).squeeze(1)
-        loss = F.smooth_l1_loss(qv, y)
         sel = is_demo & (ae >= 0)
+        if bc:  # behaviour cloning: classify the teacher's move (network outputs used as logits)
+            logits = q_all[sel].masked_fill(~mask[sel], -1e9)
+            loss = F.cross_entropy(logits, ae[sel])
+            accs.append((logits.argmax(1) == ae[sel]).float().mean().item())
+            sel = sel & False
+        else:
+            loss = F.smooth_l1_loss(qv, y)
         if sel.any():
             q_d, ae_d = q_all[sel], ae[sel]
             l = torch.full_like(q_d, margin).scatter_(1, ae_d[:, None], 0.0)
@@ -297,6 +314,7 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
         val = evaluate(agent, val_env, val_seeds)
         row = {"step": step, "eps": round(eps, 3), "train_value": float(np.mean(ep_vals[-50:])) if ep_vals else 0.0,
                "val_value": val, "loss": float(np.mean(losses[-500:])) if losses else 0.0,
+               "teacher_agree": float(np.mean(accs[-500:])) if accs else 0.0,
                "minutes": (time.time() - t0) / 60}
         rows.append(row)
         log(" ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()))
@@ -317,6 +335,8 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
             losses.append(update([(demo.sample(batch, device), True)]))
             if (k + 1) % target_every == 0:
                 tgt.load_state_dict(net.state_dict())
+            if pretrain_eval_every and (k + 1) % pretrain_eval_every == 0 and k + 1 < pretrain_steps:
+                checkpoint(-(pretrain_steps - k - 1), eps_start)  # negative: before the agent's own play
         tgt.load_state_dict(net.state_dict())
         checkpoint(0, eps_start)
 
@@ -376,7 +396,8 @@ def train(train_seeds, val_seeds, out_dir, mode="feature", steps=60000, map_kw=N
 def load_agent(path, device=None) -> Agent:
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     ck = torch.load(path, map_location=device)
-    net = QNet(ck["mode"], ck["dim"], n_dyn=ck.get("n_dyn", N_DYN), n_sc=ck.get("n_sc", N_SCALARS)).to(device)
+    net = QNet(ck["mode"], ck["dim"], ck.get("width", 32), n_dyn=ck.get("n_dyn", N_DYN), n_sc=ck.get("n_sc", N_SCALARS)).to(device)
     net.load_state_dict(ck["model"])
     net.eval()
-    return Agent(net, device, rule_info=ck.get("rule_info", False), safe=ck.get("safe", False))
+    return Agent(net, device, rule_info=ck.get("rule_info", False), safe=ck.get("safe", False),
+                 rule_params=ck.get("rule_params"))

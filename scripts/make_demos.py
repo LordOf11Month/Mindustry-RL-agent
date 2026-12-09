@@ -20,7 +20,7 @@ from mdplan.dqn import from_env_action, to_env_action, valid_mask  # noqa: E402
 from mdplan.env import MindustryEnv  # noqa: E402
 from mdplan.lookahead import lookahead_policy  # noqa: E402
 
-TEACHERS = {"cost_ratio": cost_ratio_policy, "lookahead": lookahead_policy}
+TEACHERS = {"cost_ratio": cost_ratio_policy, "lookahead": lookahead_policy, "tuned_lookahead": None, "net_search": None}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
@@ -30,11 +30,32 @@ if __name__ == "__main__":
     ap.add_argument("--noise", type=float, default=0.0)
     ap.add_argument("--driver", default=None,
                     help="DAgger: a checkpoint whose moves are played; the teacher only labels the states")
+    ap.add_argument("--rule-params", default="results/tuned_rule.json",
+                    help="tuned rule (teacher tuned_lookahead); also used for the rule information")
+    ap.add_argument("--search-agent", default="results/dqfd_tuned/best.pt",
+                    help="teacher net_search: policy network that proposes the candidates")
+    ap.add_argument("--depth", type=int, default=1, help="teacher net_search: search depth")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    import torch
+    torch.set_num_threads(1)
     lo, hi = (int(v) for v in a.seeds.split("-"))
-    teacher = TEACHERS[a.teacher]
-    env = MindustryEnv(range(lo, hi + 1), rule_info=True, safe=True)
+    params = None
+    if a.teacher == "tuned_lookahead":
+        import json
+        from mdplan.tuned_rule import make_lookahead
+        params = json.loads(Path(a.rule_params).read_text())["best"]
+        teacher = make_lookahead(params)
+    elif a.teacher == "net_search":  # network-guided search over tuned-rule playouts
+        import json
+        from mdplan.dqn import load_agent
+        from mdplan.search import RolloutSearcher
+        from mdplan.tuned_rule import make_rule
+        params = json.loads(Path(a.rule_params).read_text())["best"]
+        teacher = RolloutSearcher(load_agent(a.search_agent, device="cpu"), make_rule(params), depth=a.depth).policy
+    else:
+        teacher = TEACHERS[a.teacher]
+    env = MindustryEnv(range(lo, hi + 1), rule_info=True, safe=True, rule_params=params)
     rng = random.Random(lo)
     driver = None
     if a.driver:
@@ -54,7 +75,7 @@ if __name__ == "__main__":
                 if rng.random() < a.noise:
                     act = int(rng.choice(np.nonzero(mask)[0].tolist()))
                 elif driver is not None:
-                    act = driver.act(env, obs)
+                    act = driver.act(env, obs)  # obs must carry the driver's rule information
                 else:
                     act = ae if ae >= 0 else int(rng.choice(np.nonzero(mask)[0].tolist()))
                 obs2, r, done, _, _ = env.step(to_env_action(env, act))

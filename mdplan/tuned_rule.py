@@ -20,6 +20,7 @@ DEFAULT = {"a": 1.0, "k": 0.0, "c0": 0.0, "up": 1.0, "cu_bonus": 0.0, "presses":
 
 
 def tuned_ranking(env, p):
+    """Options best first: (score, region id, weighted items/s gained, copper cost)."""
     w = env.world
     left = max(env.horizon - w.t, 0.0) / env.horizon
     stock = float(w.inv[C.COPPER])
@@ -42,7 +43,7 @@ def tuned_ranking(env, p):
         cost = lay.cost_cu + w.min_ext(int(rid))
         s = score(lay.rate * C.REWARD_VEC[lay.item], lay.item, cost, False)
         if s:
-            out.append((s, int(rid)))
+            out.append((s, int(rid), lay.rate * C.REWARD_VEC[lay.item], cost))
     for rid in np.nonzero(w.upgrade_mask())[0]:
         lay = w.preview_upgrade(int(rid))
         if lay is None:
@@ -50,7 +51,7 @@ def tuned_ranking(env, p):
         gain = lay.rate - w.lines[w.line_of(int(rid))].rate
         s = score(gain * C.REWARD_VEC[lay.item], lay.item, lay.inc_cu, True)
         if s:
-            out.append((s, int(rid)))
+            out.append((s, int(rid), gain * C.REWARD_VEC[lay.item], lay.inc_cu))
     out.sort(key=lambda t: -t[0])
     return out
 

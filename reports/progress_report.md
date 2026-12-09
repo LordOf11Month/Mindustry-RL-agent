@@ -1,6 +1,6 @@
 # Mindustry Factory Layout Planner — Progress Report
 
-Status as of 2026-11-28. The plan this implements is [PLAN.md](../PLAN.md); how to install and run
+Status as of 2026-12-09 (first version 2026-11-28; sections 5.6–5.10 are new). The plan this implements is [PLAN.md](../PLAN.md); how to install and run
 everything is in [README.md](../README.md). This report records what was built, what each
 experiment showed, and what is still open. All numbers come from files under `results/`.
 
@@ -14,9 +14,15 @@ experiment showed, and what is still open. All numbers come from files under `re
 - **Optimization part: complete, results valid.** CP-SAT proves a rate-optimal drill layout on
   84% of 336 test instances within 10 s (median 0.22 s). Our simulated annealing reaches 95.7% of
   the CP-SAT rate, the greedy 85.1%, the Lagrangian heuristic 84.9%.
-- **Deep-learning part: working, but the agent does not beat the best hand-written rule.** On 16
-  held-out maps the best agent (learned tile embeddings) reaches 89% of the cost-ratio rule.
-  Learned embeddings beat hand-made tile features in both test settings (one training seed each).
+- **Deep-learning part: the AlphaGo-style agent passes 80k.** A policy network proposes a few
+  moves and a depth-2 search with rule playouts picks one. It scores **83.8k on the validation
+  maps** and **78.1k on the 16 held-out maps** (81% of the MILP upper bound). It beats the tuned
+  rule on all 16 held-out maps.
+- **The policy network alone matches the tuned rule (70.3k vs 69.6k held-out), but no more.**
+  Imitation, DAgger, 4× more data and augmentation all stop at the rule's level. On held-out
+  states it predicts the teacher's moves less well than copying the rule does (section 5.9).
+- **First DQN (pure RL, no rule information):** 89% of the plain cost-ratio rule. Learned tile
+  embeddings beat hand-made tile features in both test settings (one training seed each).
 - **In-game check:** a 30-minute replay delivered 89% of what the simulator predicted
   (earlier build-once plan; the new plans have not been replayed yet).
 
@@ -302,6 +308,133 @@ had a bug: a failed build stayed available, so the rule baselines repeated it al
 the cost-ratio rule scored 23,803 before the fix and 56,723 after. The v1 claim that the DQN led
 the rules by 6% is therefore withdrawn.
 
+### 5.6 Upper bound on the score (`mdplan/bound.py`, `results/bounds.csv`)
+
+To know how far any player is from the best possible, the build-order problem is written as an
+integer program over all precomputed layouts: which layout to build at which step, with copper
+and graphite carried between steps. On the 16 held-out maps (124 s limit each):
+
+| Bound | Mean |
+|---|---|
+| LP relaxation | 101.6k |
+| MILP (one action per step, best bound found) | 96.2k |
+
+The MILP was not solved to optimality on any map, so 96.2k is a bound, not a reachable score.
+
+### 5.7 Learning from demonstrations (DQfD), DAgger, wait limit
+
+Changes that help the network:
+
+- **Rule information channels** (`--rule-info`): for every region, the optimizer's rate, cost and
+  ratio drawn into the map, and the rule's choice marked.
+- **Copper-first mask**, as in the rules.
+- **DQfD:** pretrain on teacher games (TD loss plus a large-margin loss that pushes the teacher's
+  action above the others), then train with DQN on a mix of own and teacher data.
+- **Rollout lookahead teacher** (`mdplan/lookahead.py`): try the rule's top 3 options, PRESS and
+  WAIT, play each to the end with the rule, keep the best.
+- **Wait limit:** at most 3 waits in a row while a region is affordable (the teacher's own maximum).
+- **DAgger** (`make_demos.py --driver`): the trained agent plays, the teacher labels its states.
+
+Held-out maps 48–63 (`results/eval_dqfd.csv`, `eval_waitlimit.csv`, `eval_dagger*.csv`):
+
+| Agent | Mean | vs plain rule (64.6k) |
+|---|---|---|
+| DQfD, taught by the plain rule | 64.3k | 1.00× (copies the rule) |
+| DQfD, taught by the lookahead | 52.5k | 0.81× (stalls by waiting) |
+| same, with wait limit | 62.4k | 0.97× |
+| DAgger round 1 | 64.5k | 1.00× |
+| DAgger round 2 | 61.2k | 0.95× (negative result) |
+
+**Value network (negative result, `results/value/`).** A network trained to predict the remaining
+score was used to judge leaves of a search. It picked the same move as an exact playout in only
+39–44% of states; the simple estimate "income × time left" agreed 70%. Differences between moves
+(about 1% of the score) are smaller than the network's error, so the idea was dropped and leaves
+are now judged by exact playouts.
+
+### 5.8 Tuned rule (`mdplan/tuned_rule.py`, `results/tuned_rule.json`)
+
+The cost-ratio rule was given six parameters and tuned by random search plus local refinement
+on training maps 0–39 (200 evaluations):
+
+```
+score = gain^a · (1 + cu_bonus · time left, copper only) · (up, upgrades only)
+        / (copper cost + c0 + k · copper in stock + 1)
+build a press whenever possible until `presses` presses exist
+```
+
+Best: a = 0.81, k = 0.39, c0 = 9.25, up = 0.98, cu_bonus = 0.10, presses = 3. The main gains come from
+building 3 presses instead of 1 and from caring less about cost when copper piles up (k > 0).
+
+| Player | Training 0–39 | Validation 40–47 | Held-out 48–63 |
+|---|---|---|---|
+| Plain rule | 62.2k | 61.0k | 64.6k |
+| Tuned rule | 70.1k | 75.0k | 69.6k |
+| Lookahead on tuned rule | — | 81.3k | 77.4k |
+
+### 5.9 Policy network on the tuned rule
+
+The rule-information channels now come from the tuned rule (`MindustryEnv(rule_params=...)`).
+Training options added to `scripts/train_dqn.py`:
+
+- `--bc`: pure behaviour cloning (cross-entropy over the masked Q-values used as logits)
+  instead of the DQfD losses, which drifted when training only on demonstrations
+- `--augment`: random 90° rotations and mirroring of all map inputs
+- `--width`: network width
+- `--pretrain-eval-every`: validation games during pretraining, keeping the best checkpoint
+
+Validation maps 40–47 (`results/tuned/net_*_val.csv`):
+
+| Network | Teacher data | Validation |
+|---|---|---|
+| `dqfd_tuned` | tuned lookahead, maps 0–39 | 75.7k |
+| `dqfd_tdag1` | + one DAgger round labelled by network + search | 75.8k |
+| `bc_big` | + 120 more maps (100–219), DQfD pretraining | 75.9k |
+| `bc_ce` | same, behaviour cloning, augmentation | 74.7k |
+| tuned rule | — | 75.0k |
+
+Every network lands at the rule's level. **Why** (`scripts/imitation_metrics.py`, 960 held-out
+states from validation maps, where the teacher deviates from the rule on 19.4%):
+
+| Predictor | Agrees with teacher |
+|---|---|
+| Copy the tuned rule | 80.6% |
+| `dqfd_tuned`, `dqfd_tdag1` | 78.3% |
+| `bc_big` | 77.0% |
+| `bc_ce` | 71.3% (catches 21.5% of deviations, but deviates wrongly on 18% of other states) |
+
+No version predicts the teacher better than copying the rule, and no bias towards the rule's move
+fixes that. The teacher's deviations depend on how the rest of the game plays out; the network does
+not learn to foresee that from the map. It does learn the rule well, so the network alone is a fast
+copy of the tuned rule.
+
+### 5.10 AlphaGo-style agent: network + search (`mdplan/search.py`, `RolloutSearcher`)
+
+As in AlphaGo, the policy network narrows the moves and a search decides:
+
+1. Candidates: the network's top 3 moves, the tuned rule's move, WAIT and PRESS.
+2. Each candidate is played to the end of the game with the tuned rule (exact simulator playout).
+3. Depth 2: for the best 2 candidates (beam), every follow-up candidate is tried as well.
+   A node's value is the best of its children, so values can only rise with depth.
+4. Ties go to the rule's move.
+
+Network: `results/dqfd_tuned/best.pt`. Evaluation: `scripts/eval_policy_search.py`.
+
+| Player | Validation 40–47 | Held-out 48–63 | Beats tuned rule (held-out) | Time per game |
+|---|---|---|---|---|
+| **Network + search, depth 2** | **83.8k** | **78.1k** | 16 / 16 | 103–119 s |
+| Network + search, depth 1 | 82.0k | 77.3k | — | 52 s |
+| Lookahead on tuned rule (no network) | 81.3k | 77.4k | 16 / 16 | ~70 s |
+| Network alone | 75.7k | 70.3k | 9 / 16 | 1–3.5 s |
+| Tuned rule | 75.0k | 69.6k | — | 0.4 s |
+| Plain rule | 61.0k | 64.6k | — | — |
+| MILP upper bound | — | 96.2k | — | — |
+
+- Depth 2 reaches 81% of the upper bound on held-out maps; the tuned rule 72%.
+- At depth 1 the network's candidates beat the rule's own top 3 on validation (82.0k vs 81.3k)
+  and need fewer playouts (52 s vs 70 s). On held-out maps the two are level (77.3k vs 77.4k).
+- Uncached layouts are solved with a 0.3 s CP-SAT limit, so repeated evaluations of the same
+  player vary by about ±1–2k.
+
 ---
 
 ## 6. In-game showcase (custom Mindustry build)
@@ -357,6 +490,10 @@ a router sends more coal past the press to the core.
 - **CP-SAT time limits:** cost is not minimized well once the rate saturates, and at some budgets
   the heuristics find better layouts.
 - **One seed per agent:** the DQN comparisons need repeated runs before they count as evidence.
+- **Evaluation noise:** layouts solved on demand under a 0.3 s limit make scores vary by ±1–2k
+  between runs of the same player.
+- **The search is slow:** about 2 minutes per game at depth 2, against 0.4 s for the rule. The
+  network alone is fast but no better than the rule.
 - **Hidden-ore test:** removing titanium only during training is a weak version of "unseen ore".
   The design may need rethinking.
 - **Tiers 1 and 2** of the plan (silicon, power, titanium conveyor, liquids, bridges) are not
@@ -366,14 +503,13 @@ a router sends more coal past the press to the core.
 
 ## 8. Open items
 
-1. **Make the DQN competitive:**
-   - add the optimizer's rate, cost and ratio per region as input channels
-   - add the copper-first mask
-   - if needed, pretrain by imitating the cost-ratio rule, then fine-tune with DQN
-2. Repeat the main DQN runs with several seeds.
-3. Replay the new plans in the game.
-4. Investigate the static reference on map 51.
-5. Write the course reports. The DL proposal text is to be written by the student.
+1. ~~Make the DQN competitive~~ — done: rule channels, copper-first mask, DQfD, tuned rule,
+   network + search (sections 5.7–5.10).
+2. Make the search faster, e.g. fewer playouts on easy states or a cheaper playout policy.
+3. Repeat the main DQN runs with several seeds.
+4. Replay the new plans (including network + search) in the game.
+5. Investigate the static reference on map 51.
+6. Write the course reports. The DL proposal text is to be written by the student.
 
 ---
 
@@ -389,10 +525,14 @@ a router sends more coal past the press to the core.
 | `mdplan/production.py` | schematics, production LP, flow LP |
 | `mdplan/sim.py`, `env.py` | simulator, layout cache, Gymnasium environment |
 | `mdplan/baselines.py` | rule policies, static reference |
-| `mdplan/dqn.py` | tile encoder, Q-network, Double DQN training |
+| `mdplan/dqn.py` | tile encoder, Q-network, Double DQN, DQfD and behaviour-cloning training |
+| `mdplan/lookahead.py`, `tuned_rule.py` | rollout lookahead, tuned cost-ratio rule |
+| `mdplan/search.py` | network + search agent (`RolloutSearcher`) |
+| `mdplan/bound.py` | LP/MILP upper bound on the score |
+| `mdplan/value.py` | value network (negative result) |
 | `mdplan/viz.py` | map and layout drawings |
-| `scripts/` | precompute, optimization experiments, training, evaluation, plots, plan export |
+| `scripts/` | precompute, optimization experiments, training, demonstrations, rule tuning, evaluation, imitation metrics, bounds, plots, plan export, human play page |
 | `tests/test_all.py` | 11 test functions (14 tests with parameters) |
 | `mindustry-src/` | custom game build |
 
-About 3,400 lines of Python and 350 lines of Java written for the project.
+About 4,900 lines of Python and 350 lines of Java written for the project.

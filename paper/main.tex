@@ -18,35 +18,33 @@
 
 \author{\IEEEauthorblockN{Ramazan Se\c{c}ilmi\c{s}}
 \IEEEauthorblockA{Optimization course term project\\
-Code: \url{https://github.com/LordOf11Month/Mindustry-RL-agent}}}
+Code: \url{https://github.com/LordOf11Month/Mindustry-RL-agent/tree/opt-course-paper/paper}}}
 
 \maketitle
 
 \begin{abstract}
-Factory-building games such as Mindustry ask the player to place mining drills on ore fields,
-connect them with conveyor belts to a central core, and decide in which order to spend a small
-starting budget so that income compounds. We model this as two coupled optimization problems.
-At the first level, the layout of one ore region under a copper and graphite budget is a 0-1
-integer linear program: drills are packed without overlap, each drill must touch a conveyor,
-the conveyors must form a single tree that drains into one exit tile (enforced with
-Miller--Tucker--Zemlin depth labels), and the total rate is limited by belt capacity. We solve it
-exactly with CP-SAT and compare three problem-specific heuristics: greedy tree growth,
-simulated annealing over drill priority orders, and a Lagrangian relaxation solved by dynamic
-programming over straight ``spine'' layouts. On \NInst{} instances, CP-SAT proves an optimal rate
-on \ProvenPct\% within 10~s (median 0.22~s); annealing reaches 95.7\% of the CP-SAT rate.
-At the second level, the 30-minute build order is a scheduling problem over the precomputed
-layouts. We write a mixed-integer relaxation of it that yields an upper bound on what any plan can
-achieve, and evaluate heuristic planners against that bound: a cost-ratio index rule (68\% of the
-bound), the same rule with six parameters tuned by random search (73\%), a rollout algorithm on top
-of it (81\%), and a rollout tree whose candidates come from a learned policy network (82\%).
-We also report where the method falls short: the LP relaxation of the layout model is weak,
-time-limited CP-SAT is sometimes beaten by heuristics at small budgets, and the build-order bound
-is loose by an unknown amount.
+In the factory-building game Mindustry the player places mining drills on ore fields, connects
+them with conveyor belts to a central core, and decides in which order to spend a small starting
+budget so that income grows over time. We model this as two linked optimization problems. The
+first is the layout of one ore field under a copper and graphite budget. We write it as an integer
+program with yes/no variables: drills may not overlap, every drill must touch a belt, the belts
+must form one tree that ends in a single exit tile, and the total output is limited by what one
+belt can carry. We solve it exactly with the CP-SAT solver and compare it with three fast
+heuristics: greedy growth of the belt tree, simulated annealing, and a method that only considers
+straight belts and puts a price on copper (a Lagrangian relaxation). On \NInst{} test cases
+CP-SAT proves the best possible output on \ProvenPct\% within 10~s (median 0.22~s); simulated
+annealing reaches 95.7\% of it. The second problem is the build order over a 30-minute game. We
+solve a simplified (relaxed) version of it to obtain an upper bound, a value no plan can exceed,
+and measure planners against it: a value-per-copper rule reaches 68\% of the bound, the same rule
+with six tuned parameters 73\%, a look-ahead (rollout) planner on top of it 81\%, and a look-ahead
+guided by a trained neural network 82\%. We also report the weak points: the simple bound of the
+layout model is far from the optimum, a time-limited CP-SAT is sometimes beaten by heuristics at
+small budgets, and the build-order bound leaves an unknown amount of slack.
 \end{abstract}
 
 \begin{IEEEkeywords}
-integer linear programming, layout optimization, Steiner tree, CP-SAT, simulated annealing,
-Lagrangian relaxation, rollout algorithm, scheduling, games
+integer linear programming, layout optimization, CP-SAT, simulated annealing,
+Lagrangian relaxation, rollout, scheduling, upper bound, games
 \end{IEEEkeywords}
 
 %=====================================================================
@@ -55,96 +53,93 @@ Lagrangian relaxation, rollout algorithm, scheduling, games
 In factory-building games the player turns raw resources into an economy. In Mindustry
 \cite{mindustry}, the game studied here, ore lies in irregular fields on a grid map. A 2$\times$2
 drill placed on ore produces items at a rate that grows with the number of ore tiles under it;
-items travel on conveyor belts (5~items/s each) to the player's core, where they count as income.
-Drills and belts cost copper, the better drill also costs graphite, and graphite must first be
-produced by a press from coal. Starting from 200 copper, the player must decide \emph{how} to lay
-out each ore field and \emph{in which order} to build them, so that early income pays for later
+items travel on conveyor belts (at most 5~items/s per belt) to the player's core, where they count
+as income. Drills and belts cost copper, the better drill also costs graphite, and graphite must
+first be made from coal in a press. Starting from 200 copper, the player must decide \emph{how} to
+lay out each ore field and \emph{in which order} to build them, so that early income pays for later
 expansion.
 
-This is a small, self-contained version of problems that appear in engineering practice: facility
-layout \cite{meller1996}, placing wind turbines and connecting them with a cable tree to a
-substation \cite{fischetti2016wind,fischetti2018cable}, and open-pit mine planning, where
-extraction is scheduled under capital constraints \cite{newman2010mine}. In the game the
-objective, all constraints and all costs are exactly known, which makes it a clean test bed for
-optimization methods; the game is also open source, so plans can be replayed in it.
+The same kind of decision appears in engineering: arranging machines in a factory
+\cite{meller1996}, placing wind turbines and connecting them with cables to a substation
+\cite{fischetti2018cable}, and scheduling a mine, where what is dug first pays for what comes later
+\cite{newman2010mine}. In the game every rule and cost is known exactly, so it is a clean test
+case for optimization methods, and because the game is open source, plans can be replayed in it.
 
 \textbf{Contributions.}
 \begin{enumerate}
-\item A 0-1 integer linear program for the budgeted drill and conveyor-tree layout of one ore region,
-with problem-specific preprocessing and an ``extension'' variant that upgrades an existing layout
+\item An integer program for the layout of drills and belts in one ore field under a budget, with
+a reduction step that removes useless tiles and a variant that upgrades an existing layout
 (Section~\ref{sec:form}).
-\item Three heuristics that exploit the structure of the problem (greedy tree growth, simulated
-annealing over priority orders, Lagrangian relaxation with an exact dynamic program on spine
-layouts) and a comparison against the exact solver on \NInst{} instances, including formulation,
-time-limit and bound-quality studies (Sections~\ref{sec:method}, \ref{sec:results}).
-\item A mixed-integer relaxation of the 30-minute build-order problem that bounds the score of any
-plan from above, and an evaluation of four heuristic planners against it on 16 held-out maps.
+\item Three heuristics that use the structure of the problem, compared with the exact solver on
+\NInst{} test cases, including a comparison of two ways to write the tree constraint, the effect
+of a longer time limit, and how good the bounds are (Sections~\ref{sec:method}, \ref{sec:results}).
+\item A relaxed model of the 30-minute build order that gives an upper bound on the score of any
+plan, and a comparison of several planners against it on 16 unseen maps.
 \end{enumerate}
 
 %=====================================================================
 \section{Related Work}
 %=====================================================================
-\textbf{Layout with connectivity.} Our layout problem combines set packing (non-overlapping
-drills), a knapsack (budget) and a connectivity requirement (a conveyor tree to one exit).
-The closest engineering analogue is wind-farm design, where turbine positions are chosen under
-interference constraints \cite{fischetti2016wind} and then connected to a substation by a cable
-tree with capacities \cite{fischetti2018cable}. The tree part is related to the prize-collecting
-Steiner tree problem, for which exact branch-and-cut methods exist \cite{ljubic2006pcst}.
-Connectivity in integer programs is usually enforced with subtour or cut constraints, with
-Miller--Tucker--Zemlin (MTZ) potentials \cite{mtz1960}, or with single- or multi-commodity flows;
-Magnanti and Wolsey survey the trade-off between compact formulations and the strength of their
-LP relaxations \cite{magnanti1995trees}. We compare MTZ and single-commodity flow inside CP-SAT.
+\textbf{Layout.} Our layout problem mixes three classic pieces: placing objects without overlap
+(set packing), staying within a budget (the knapsack problem), and connecting everything to one
+exit (a tree). The closest engineering case is wind-farm design, where turbines are connected to a
+substation by a cable tree with limited capacity \cite{fischetti2018cable}. In integer programs,
+``the belts form a tree'' is usually enforced either with the Miller--Tucker--Zemlin (MTZ)
+constraints \cite{mtz1960}, which give each node a number that must decrease along the tree, or
+with flow constraints; the second kind usually gives a better bound but needs more variables
+\cite{magnanti1995trees}. We test both.
 
-\textbf{Heuristics.} We use simulated annealing \cite{kirkpatrick1983} and Lagrangian relaxation
-with subgradient optimization \cite{fisher1981,held1974}. For routing belts between regions we use
-grid maze routing \cite{lee1961}, A$^*$ search \cite{hart1968} and rip-up-and-reroute from VLSI
-global routing \cite{nair1987}.
+\textbf{Methods.} We use simulated annealing \cite{kirkpatrick1983}, Lagrangian relaxation
+\cite{fisher1981}, and A* path search \cite{hart1968} for routing belts.
 
-\textbf{Build-order planning.} Choosing what to build and when, under income that depends on
-earlier choices, is a lot-sizing-like scheduling problem \cite{pochet2006}. In real-time strategy
-games it has been solved by depth-first search with macro actions \cite{churchill2011}. Rollout
-algorithms \cite{bertsekas1997rollout,bertsekas2020rollout} improve a base heuristic by simulating
-it from each candidate action; AlphaGo \cite{silver2016} combines a learned policy that proposes
-moves with search that evaluates them, which our policy-guided rollout follows in a simpler form.
-For factory games, the Factorio Learning Environment \cite{fle2025} evaluates language-model
-agents; we are not aware of work that formulates the layout of such games as integer programs.
+\textbf{Build order.} Deciding what to build and when, when income depends on earlier choices, is
+a production-planning problem of the kind usually written as a mixed-integer program
+\cite{pochet2006}. In strategy games it has been solved by tree search \cite{churchill2011}.
+Rollout \cite{bertsekas1997rollout} improves a simple rule by trying each candidate move,
+simulating the rest of the game with the rule, and keeping the best move. AlphaGo \cite{silver2016}
+lets a neural network suggest moves and a search judge them; our network-guided look-ahead is a
+small version of this idea. For factory games, the Factorio Learning Environment \cite{fle2025}
+tests language-model agents; we know of no work that writes the layout of such games as an integer
+program.
 
 %=====================================================================
 \section{Problem Formulation}\label{sec:form}
 %=====================================================================
 \subsection{Game model}
-A map is a 48$\times$48 grid generated from noise, with floors, walls, five ore types (copper,
-lead, sand, coal, titanium) and a 3$\times$3 core. Ore fields are split into \emph{regions} of at
-most 15$\times$15 tiles (13--21 per map). All constants are taken from the Mindustry v160.7 source.
-A drill of tier $k$ covering $n$ ore tiles of an item with hardness $h$ produces
-$60n/(T_k + 50h)$ items/s ($T_k=600$ for the mechanical drill, 12 copper; $T_k=400$ for the
-pneumatic drill, 18 copper + 10 graphite). A belt tile costs 1 copper and carries 5 items/s.
-A graphite press (75 copper + 30 lead) turns 2 coal into 1 graphite every 1.5~s.
+A map is a 48$\times$48 grid with floors, walls, five ore types (copper, lead, sand, coal,
+titanium) and a 3$\times$3 core. Ore fields are cut into \emph{regions} of at most 15$\times$15
+tiles (13--21 per map). All constants come from the Mindustry v160.7 source code. A drill of tier
+$k$ covering $n$ ore tiles of an item with hardness $h$ produces $60n/(T_k + 50h)$ items/s
+($T_k=600$ for the mechanical drill, cost 12 copper; $T_k=400$ for the pneumatic drill, 18 copper +
+10 graphite). A belt tile costs 1 copper and carries 5 items/s. A graphite press (75 copper + 30
+lead) turns 2 coal into 1 graphite every 1.5~s.
 
-One game lasts 30 minutes, split into $T=60$ steps of $\Delta=30$~s. In each step the player
-builds a region (with its current copper and graphite as budget), upgrades a built region, builds a
-press, or waits. The score is the weighted number of items delivered to the core, with weights
-$w$ = 1 (copper, lead, sand), 2 (coal), 4 (graphite), 5 (titanium). A flow simulator evaluates
-plans: every 30~s it solves a small linear program for the steady-state flow from drills through
-presses to the core.
+A game lasts 30 minutes, split into $T=60$ steps of $\Delta=30$~s. In each step the player builds a
+region (spending the copper and graphite it has), upgrades a built region, builds a press, or
+waits. The score is the weighted number of items delivered to the core, with weights $w$ = 1
+(copper, lead, sand), 2 (coal), 4 (graphite), 5 (titanium). A simulator scores plans: every 30~s it
+computes how many items flow from the drills, through the presses, to the core.
 
 \subsection{Level 1: layout of one region (P1)}
-For one region and budgets $(B^{\Cu}, B^{\Gr})$, consider the region's bounding box padded by
-one tile. Let $V$ be its free tiles, $A$ the ordered pairs of 4-neighbours in $V$, $P$ the
-candidate drills (a position whose 2$\times$2 footprint $F(p)\subseteq V$ is free and whose
-dominant ore, by the game's own rule, is the region's item; one candidate per drill tier), $N(p)$
-the 8 tiles adjacent to $F(p)$, $\rho_p$ the rate of $p$, and $c^{\Cu}_p, c^{\Gr}_p$ its cost.
-Exit tiles $R\subseteq V$ lie on the box border; $e_t$ is the copper cost of the shortest belt line
-from $t$ to the core (from a BFS on the map). Decision variables:
+P1 is an \emph{integer linear program}: the objective and constraints are linear, and the
+variables must be whole numbers, here mostly 0 or 1 (``build it'' or ``don't''). For one region and
+budgets $(B^{\Cu}, B^{\Gr})$, take the region's bounding box plus one tile on each side. Let $V$ be
+its free tiles, $A$ the pairs of side-by-side tiles in $V$ (in both directions), $P$ the possible
+drills (a position whose 2$\times$2 footprint $F(p)\subseteq V$ is free and mostly covers the
+region's ore; one per drill tier), $N(p)$ the 8 tiles bordering $F(p)$, $\rho_p$ the output rate of
+drill $p$, and $c^{\Cu}_p, c^{\Gr}_p$ its cost. Exit tiles $R\subseteq V$ lie on the border of the
+box; $e_t$ is the copper cost of the shortest belt line from exit $t$ to the core. The decision
+variables are:
 \begin{itemize}
 \item $x_p\in\{0,1\}$: drill $p$ is built;
 \item $y_t\in\{0,1\}$: a belt is on tile $t$;
-\item $a_{tu}\in\{0,1\}$: the belt on $t$ feeds the belt on $u$;
-\item $r_t\in\{0,1\}$: $t$ is the exit (root) of the belt tree;
-\item $d_t\in\{0,\dots,D\}$: depth of belt $t$ in the tree.
+\item $a_{tu}\in\{0,1\}$: the belt on $t$ passes its items to the belt on $u$;
+\item $r_t\in\{0,1\}$: $t$ is the exit of the belt tree (its root);
+\item $d_t\in\{0,\dots,D\}$: the depth of belt $t$, i.e.\ its distance number in the tree.
 \end{itemize}
 \begin{align}
-\max\;& M\sum_{p} \rho_p x_p \;-\; \Big(\sum_p c^{\Cu}_p x_p + \sum_t y_t + \sum_{t\in R} e_t r_t\Big) \label{eq:obj}\\
+\max\;& M\sum_{p} \rho_p x_p \nonumber\\
+& {}-\Big(\sum_p c^{\Cu}_p x_p + \sum_t y_t + \sum_{t\in R} e_t r_t\Big) \label{eq:obj}\\
 \text{s.t. }& \sum_{p:\,t\in F(p)} x_p + y_t \le 1 && \forall t\in V \label{eq:pack}\\
 & x_p \le \sum_{t\in N(p)} y_t && \forall p\in P \label{eq:adj}\\
 & \sum_{u:(t,u)\in A} a_{tu} + r_t = y_t && \forall t\in V \label{eq:out}\\
@@ -155,48 +150,60 @@ from $t$ to the core (from a BFS on the map). Decision variables:
 & \textstyle\sum_p c^{\Cu}_p x_p + \sum_t y_t + \sum_{t\in R} e_t r_t \le B^{\Cu} \label{eq:bcu}\\
 & \textstyle\sum_p c^{\Gr}_p x_p \le B^{\Gr} \label{eq:bgr}
 \end{align}
-(\ref{eq:pack}) is set packing: a tile holds at most one building. (\ref{eq:adj}) requires every
-drill to touch a belt. (\ref{eq:out})--(\ref{eq:head}) give every belt exactly one successor,
-which is itself a belt, unless it is the root. The MTZ constraints (\ref{eq:mtz}) make depths
-strictly decrease along arcs, which forbids cycles, so following successors from any belt ends at
-a root; with (\ref{eq:root}) there is at most one root and the belts form a single in-tree. (In
-the solver, (\ref{eq:mtz}) is written as an enforced linear constraint instead of a big-$M$.)
-(\ref{eq:cap}) is the belt capacity $\kappa=5$~items/s: all items leave the region on one belt.
-(\ref{eq:bcu})--(\ref{eq:bgr}) are knapsack constraints on copper (drills, belts and the line to
-the core) and graphite. The objective is lexicographic: with $M=20000$, larger than any possible
-copper cost, the rate is maximized first and the cost second. Rates are scaled to integers
-(milli-items/s).
+In words: (\ref{eq:pack}) a tile holds at most one building. (\ref{eq:adj}) every drill touches a
+belt. (\ref{eq:out})--(\ref{eq:head}) every belt passes its items to exactly one neighbouring belt,
+unless it is the exit. (\ref{eq:mtz}) are the MTZ constraints: if belt $t$ feeds belt $u$, then $t$
+must have a larger depth number than $u$. Numbers can only go down along the belts, so the belts
+cannot run in a circle and every belt eventually reaches an exit; with (\ref{eq:root}) there is at
+most one exit, so all belts form one tree that drains into it. ($D$ is a large enough constant
+that switches the constraint off when $a_{tu}=0$; in the solver this is written as a conditional
+constraint instead.) (\ref{eq:cap}) all items leave on one belt, so the total rate is at most its
+capacity $\kappa=5$~items/s. (\ref{eq:bcu})--(\ref{eq:bgr}) the copper spent on drills, belts and
+the line to the core, and the graphite spent, stay within budget.
 
-\textbf{Problem class.} P1 is a 0-1 integer linear program (the bounded integers $d_t$ can be
-written in binary). It is NP-hard: if all candidates touch one fixed belt next to the exit, only
-(\ref{eq:bcu}) binds and P1 is a 0-1 knapsack problem \cite{garey1979}; without budgets it still
-contains maximum-weight set packing.
+The objective (\ref{eq:obj}) has two goals in a fixed order: first maximize the output rate, then,
+among layouts with the same rate, spend as little copper as possible. Multiplying the rate by
+$M=20000$, more than any possible copper cost, guarantees this order. Rates are multiplied by 1000
+and rounded so that all numbers are integers.
 
-\textbf{Preprocessing.} A Dijkstra search from the exit tiles, started at their line costs $e_t$,
-gives the cheapest cost $\mathrm{reach}(t)$ of having a belt on $t$. Tiles with
-$\mathrm{reach}(t)+\min_p c^{\Cu}_p > B^{\Cu}$ and drills that cannot be connected within the budget
-are removed. The bound $\bar Y$ in (\ref{eq:root}) is the number of belts affordable next to the
-cheapest drill and exit, and also serves as $D$.
+\textbf{How hard is P1?} P1 is NP-hard, which means no method is known that solves every case
+quickly as the problem grows. The reason is that it contains known hard problems as special cases:
+if every drill touches one fixed belt next to the exit, only the copper budget matters and P1
+becomes the 0-1 knapsack problem (choose items of maximum value under a weight limit)
+\cite{garey1979}; without any budget it still contains set packing (choose non-overlapping pieces
+of maximum value).
 
-\textbf{Extension variant.} To upgrade a built region, the old drills and belts are fixed, the root
-is fixed to the existing exit ($e=0$), a mechanical drill may be replaced by a pneumatic one at
-the same position, and the budgets count only the additions.
+\textbf{Reduction step.} Before solving, a shortest-path search (Dijkstra) from the exits gives
+the cheapest copper cost $\mathrm{reach}(t)$ of getting a belt to each tile $t$. Tiles and drills
+that cannot be connected within the budget are removed. The limit $\bar Y$ on the number of belts
+in (\ref{eq:root}) is what the budget allows after paying for the cheapest drill and exit; it is
+also used as $D$.
 
-\textbf{Alternative: single-commodity flow.} Instead of (\ref{eq:mtz}), every belt sends one unit of
-flow along its arc, $f_{tu}\le \bar Y a_{tu}$, $f_{tu}\ge a_{tu}$, with conservation
-$\sum_u f_{tu} = \sum_s f_{st} + y_t$ at non-root tiles; the root absorbs the flow. We compare
-both in Section~\ref{sec:results}.
+\textbf{Upgrade variant.} To upgrade a built region, the old drills and belts are fixed, the exit
+is fixed to the existing one (cost $e=0$), a mechanical drill may be replaced by a pneumatic one in
+the same place, and the budgets count only what is added.
 
-\textbf{LP bound.} For a quick upper bound we solve with HiGHS \cite{highs} the LP relaxation of
-(\ref{eq:pack}), (\ref{eq:adj}), (\ref{eq:cap})--(\ref{eq:bgr}) with $y_t \le \sum_{t'\in R} r_{t'}$,
-i.e.\ without the tree variables.
+\textbf{Alternative tree constraint: flow.} Instead of the depth numbers (\ref{eq:mtz}), every belt
+can send one unit of a made-up ``flow'' along its outgoing link, and each belt passes on what it
+receives plus its own unit: $f_{tu}\le \bar Y a_{tu}$, $f_{tu}\ge a_{tu}$ and
+$\sum_u f_{tu} = \sum_s f_{st} + y_t$ at every belt that is not the exit; the exit absorbs all
+flow. Flow can only end at the exit, so again no circles are possible. We compare both versions in
+Section~\ref{sec:results}.
+
+\textbf{Simple upper bound.} If we allow the 0/1 variables to take any value between 0 and 1, the
+problem becomes a linear program (its \emph{LP relaxation}), which is fast to solve. Because the
+relaxed problem allows more solutions, its optimum can only be higher, so it is an upper bound on
+the true optimum. We solve it with HiGHS \cite{highs} for constraints (\ref{eq:pack}),
+(\ref{eq:adj}), (\ref{eq:cap})--(\ref{eq:bgr}), with $y_t \le \sum_{t'\in R} r_{t'}$ in place of the
+tree constraints.
 
 \subsection{Level 2: build order (P2)}
-For each region $i$ with item $\iota(i)$, let $L_i$ be the Pareto-optimal set of layouts found by
-level~1 at fixed budget levels (copper 25--500 in 17 steps, graphite 0--250 in 6 steps, plus
-upgrades and re-solves), each with copper cost $C_{i\ell}$, graphite cost $G_{i\ell}$ and rate
-$\rho_{i\ell}$, including the empty layout. P2 chooses, for every step $t$, which layouts are
-built, and how many presses $P_t$ exist. Its relaxation:
+For each region $i$ producing item $\iota(i)$, let $L_i$ be its set of useful layouts: the layouts
+found by level~1 at a grid of budgets (copper 25--500 in 17 steps, graphite 0--250 in 6 steps, plus
+upgrades), keeping only those for which no other layout is both cheaper and faster (the
+\emph{Pareto-optimal} ones), including the empty layout. Each layout $\ell$ has copper cost
+$C_{i\ell}$, graphite cost $G_{i\ell}$ and rate $\rho_{i\ell}$. P2 decides, for every step $t$, which
+layout each region has and how many presses $P_t$ exist. We solve the following relaxed model:
 \begin{align}
 \max\;& \Delta \sum_{t}\sum_{i} w_{\iota(i)}\, \rho_{it},\qquad \rho_{it}=\sum_{\ell\in L_i}\rho_{i\ell}\lambda_{i\ell t} \label{eq:p2obj}\\
 \text{s.t. }& \textstyle\sum_\ell \lambda_{i\ell t}\le 1,\;\; S^{\Cu}_{it}\ge\sum_\ell C_{i\ell}\lambda_{i\ell t},\;\; S^{\Gr}_{it}\ge\sum_\ell G_{i\ell}\lambda_{i\ell t} \nonumber\\
@@ -205,194 +212,212 @@ built, and how many presses $P_t$ exist. Its relaxation:
 & \textstyle 30P_t \le \Delta\sum_{k<t}\sum_{i:\iota(i)=\mathrm{Pb}}\rho_{ik},\quad \sum_i S^{\Gr}_{it}\le \Delta\sum_{k<t} g_k \nonumber\\
 & g_t \le \tfrac{2}{3}P_t,\quad 2g_t \le \textstyle\sum_{i:\iota(i)=\mathrm{coal}}\rho_{it} \nonumber
 \end{align}
-with $\lambda\in[0,1]$, $S,g\ge 0$, $P_t\in\mathbb{Z}_{\ge 0}$. $S$ is the cumulative spending on a
-region, which can never decrease (\ref{eq:mono}); (\ref{eq:cash}) says that spending up to step $t$
-is paid from the start inventory and items delivered before $t$. In the game only one action
-happens per step; the MILP version adds binaries $u_{it}$ (region $i$ receives investment at $t$)
-and $u^P_t$ with $\sum_i u_{it}+u^P_t\le 1$, $S_{it}-S_{i,t-1}\le M_i u_{it}$ and
-$P_t-P_{t-1}\le u^P_t$. The objective is the score: converting 2 coal (value 4) into 1 graphite
-(value 4) is value-neutral, so presses matter only because graphite enables pneumatic drills.
+with $\lambda\in[0,1]$, $S,g\ge 0$, $P_t\in\mathbb{Z}_{\ge 0}$. Here $\lambda_{i\ell t}$ is the
+share of layout $\ell$ used in region $i$ at step $t$, $S_{it}$ is the total spent on region $i$ so
+far, which can never decrease (\ref{eq:mono}), and $g_t$ is the graphite made in step $t$.
+(\ref{eq:cash}) says that everything spent up to step $t$ must be paid from the 200 starting copper
+plus the copper delivered before $t$; the next two lines do the same for lead (presses) and
+graphite, and limit graphite by the number of presses and the coal supply. In the game only one
+action happens per step. The \emph{mixed-integer} (MILP) version adds yes/no variables $u_{it}$
+(region $i$ gets an investment at step $t$) and $u^P_t$ (a press is built), with
+$\sum_i u_{it}+u^P_t\le 1$, $S_{it}-S_{i,t-1}\le M_i u_{it}$ and $P_t-P_{t-1}\le u^P_t$. Turning 2
+coal (value 4) into 1 graphite (value 4) does not change the score, so presses matter only because
+graphite allows better drills.
 
-P2 is a relaxation of the real game: layouts may be mixed fractionally, the belt line to the core
-is free, and space conflicts between regions are ignored. Each relaxation can only raise the
-optimum, so the optimal value, and any dual bound the solver reports at a time limit, is an
-\emph{upper bound} on the score of every plan that builds with our layouts.
+This model is easier than the real game: layouts may be mixed in fractions, the belt line to the
+core is free, and regions never block each other. Every simplification can only raise the best
+achievable score. So the optimum of this model, and even the bound the solver reports when it
+stops at a time limit, is an \emph{upper bound}: no plan that uses our layouts can score more.
 
 %=====================================================================
 \section{Method}\label{sec:method}
 %=====================================================================
 \subsection{Exact solution of P1: CP-SAT}
-P1 has a weak LP relaxation (the MTZ constraints are nearly free when $a$ is fractional) but a
-strong combinatorial structure: packing, adjacency and the successor constraint propagate well.
-We therefore use CP-SAT \cite{cpsat}, which combines clause learning, propagation, an LP relaxation
-and large-neighbourhood search, rather than a pure LP-based branch-and-bound. CP-SAT returns both
-a solution and a proven upper bound. When P1 is solved inside the simulator, CP-SAT is warm-started
-with the greedy layout and the better of the two is kept.
+The usual way to solve integer programs is branch-and-bound: solve the LP relaxation, then split
+on a fractional variable and repeat. This works well only when the LP relaxation is close to the
+integer optimum, and for P1 it is not: with fractional values the MTZ constraints are almost
+always satisfied, so the relaxation ignores the tree. On the other hand, P1 has strong logical
+structure: once a drill is chosen, overlapping drills are ruled out and a neighbouring belt is
+required, and such deductions chain quickly. We therefore use CP-SAT \cite{cpsat}, a solver from
+Google OR-Tools that mainly works by logical deduction and learning from conflicts (as in SAT
+solvers), and uses the LP relaxation only as one of several tools. CP-SAT returns both a solution
+and a proven upper bound; when the two are equal, the solution is optimal. Inside the simulator,
+CP-SAT is given the greedy layout as a starting solution, and the better of the two is kept.
 
 \subsection{Heuristics for P1}
-\textbf{Greedy tree growth.} Starting from one of the four cheapest exits, repeatedly add the
-candidate drill with the best rate per copper, where the copper includes the shortest belt path (A*
-on free tiles) from the drill to the current tree; stop when nothing fits the budget or capacity.
-This mirrors the structure of P1: the tree is always feasible and grows like a Steiner tree.
+A heuristic is a fast method that finds good, but not necessarily optimal, solutions.
 
-\textbf{Simulated annealing (SA).} The greedy builder becomes a decoder: given a priority order of
-candidates and an exit, it adds drills in that order when they fit. SA \cite{kirkpatrick1983}
-searches over orders and exits (moves: move a candidate to the front part of the order, swap two
-front candidates, change the exit), with geometric cooling from 0.3 to 0.005 over 400 iterations.
-Every decoded solution is feasible, so no penalty terms are needed.
+\textbf{Greedy tree growth.} Start at one of the four cheapest exits. Repeatedly add the drill
+with the best rate per copper, where the copper includes the shortest belt path (found with A*)
+from the drill to the belts already built. Stop when nothing more fits the budget or the belt
+capacity. The belts are always one connected tree, so every step gives a valid layout.
 
-\textbf{Lagrangian relaxation on spines.} Many good layouts are a straight belt from the exit with
-drills on both sides. Restricted to such \emph{spines}, relaxing the copper, graphite and capacity
-constraints with multipliers $(\lambda^{\Cu},\lambda^{\Gr},\mu)$ \cite{fisher1981} decomposes the
-problem: for each spine, the best prefix length and the drills on each side follow from an exact
-$O(\text{length})$ dynamic program. Multipliers are updated by subgradient steps
-\cite{held1974}; each iterate is repaired into a feasible layout by dropping the worst drills. The
-dual value bounds only the best spine layout, not P1.
+\textbf{Simulated annealing (SA).} The greedy builder is turned into a function that takes a
+priority order of drills and an exit, and adds drills in that order whenever they fit. SA
+\cite{kirkpatrick1983} searches over such orders: it makes small random changes (move a drill to
+the front of the order, swap two drills, change the exit), always keeps improvements, and keeps a
+worse order with a probability that shrinks over time (the ``temperature'' falls from 0.3 to 0.005
+over 400 iterations). This lets it escape poor local choices early on. Every order gives a valid
+layout, so no penalties for broken constraints are needed.
+
+\textbf{Straight-belt layouts with copper prices (Lagrangian relaxation).} Many good layouts are a
+single straight belt from the exit with drills on both sides; we call this a \emph{spine}. On
+spines we drop the budget and capacity constraints and instead charge a price for every unit of
+copper, graphite and rate used ($\lambda^{\Cu},\lambda^{\Gr},\mu$). This is called Lagrangian
+relaxation \cite{fisher1981}. With prices instead of limits, the best spine can be found exactly by
+a simple left-to-right calculation over its length (a dynamic program). The prices are then
+adjusted step by step: raised when a limit is exceeded, lowered when it is not reached (a
+subgradient method). Each intermediate layout is made feasible by removing its worst drills. The
+method's bound applies only to spine layouts, not to P1 as a whole.
 
 \subsection{Solving P2}
-P2 is solved with GLOP (LP) and SCIP \cite{scip8} (MILP) through OR-Tools. Because it is a
-relaxation, it gives a bound but not a plan. Plans come from four heuristics, all evaluated in the
-simulator:
+The P2 model is solved with GLOP (LP) and SCIP \cite{scip8} (MILP) through OR-Tools. Because the
+model is relaxed, it gives a bound but no playable plan. Plans come from the following planners,
+all scored in the simulator:
 \begin{itemize}
-\item \textbf{Cost-ratio index rule.} At every step, build or upgrade the option with the most
-weighted items/s gained per copper, using the exact P1 layout of each option; build the first
-press as soon as possible.
-\item \textbf{Tuned index rule.} The index becomes
+\item \textbf{Value-per-copper rule.} At every step, build or upgrade the option that adds the most
+weighted items/s per copper, using the exact P1 layout of each option; build the first press as
+soon as possible.
+\item \textbf{Tuned rule.} The score of an option becomes
 $s = g^{a}\,(1+\beta\,\tau)^{[\mathrm{Cu}]}\,u^{[\mathrm{upg}]} / (c + c_0 + k\,I^{\Cu} + 1)$,
-with gain $g$, cost $c$, copper stock $I^{\Cu}$ and remaining time fraction $\tau$, and the rule
-builds presses until $n_P$ exist. The six parameters were chosen by random search with local
-refinement \cite{bergstra2012} (200 evaluations) on training maps 0--39:
-$a=\Pa$, $k=\Pk$, $c_0=\Pcz$, $u=\Pup$, $\beta=\Pcu$, $n_P=\Ppresses$.
-\item \textbf{Rollout} \cite{bertsekas1997rollout}. At each step, the tuned rule's top three
-options, PRESS, WAIT and the rule's own choice are each simulated to the end of the game with the
-tuned rule as base policy; the best is taken. Because the base policy's own action is among the
-candidates, rollout cannot do worse than the base policy in a deterministic simulator
-\cite{bertsekas2020rollout}.
-\item \textbf{Policy-guided rollout tree.} As in AlphaGo \cite{silver2016}, a learned policy
-proposes moves and search evaluates them. A fully convolutional network over the map, trained in a
-companion project by imitating the rollout planner \cite{hester2018dqfd}, proposes its top three
-actions; together with the rule's choice, PRESS and WAIT they are evaluated by rule playouts, and
-the best two are expanded one level further (depth 2). A node's value is the best of its children,
-so values can only increase with depth.
+with gain $g$, cost $c$, copper in stock $I^{\Cu}$ and remaining share of the game $\tau$; the
+factor $(1+\beta\tau)$ applies only to copper regions and $u$ only to upgrades. The rule builds
+presses until $n_P$ exist. The six parameters were chosen by random search followed by small local
+changes \cite{bergstra2012} (200 trials) on training maps 0--39: $a=\Pa$, $k=\Pk$, $c_0=\Pcz$,
+$u=\Pup$, $\beta=\Pcu$, $n_P=\Ppresses$.
+\item \textbf{Look-ahead (rollout)} \cite{bertsekas1997rollout}. At each step, the candidates are the
+tuned rule's top three options, building a press, waiting, and the rule's own choice. For each
+candidate the rest of the game is simulated with the tuned rule, and the candidate with the best
+final score is taken. Because the rule's own choice is one of the candidates, the look-ahead can
+never do worse than the rule in a deterministic simulator \cite{bertsekas2020rollout}.
+\item \textbf{Network-guided look-ahead.} As in AlphaGo \cite{silver2016}, a neural network suggests
+moves and the search judges them. The network looks at the whole map (a fully convolutional
+network) and was trained in a companion project to imitate the look-ahead planner
+\cite{hester2018dqfd}. Its top three moves, together with the rule's choice, a press and waiting,
+are judged by simulating the rest of the game with the tuned rule. The two best are then explored
+one step further (depth 2). A move's value is the best value found below it, so looking deeper can
+only raise it.
 \end{itemize}
 
 \subsection{Routing between regions}
-The line from a region's exit to the core (or to an existing line it may join) is routed with A*
-over (tile, direction) states with a Manhattan heuristic; belts cross existing straight belts
-with junctions, and a small penalty keeps ore tiles free. When several lines must be routed at
-once, rip-up-and-reroute \cite{nair1987} removes blocking lines and retries.
+The belt line from a region's exit to the core (or to an existing line it may join) is found with
+A* \cite{hart1968}, a shortest-path search that uses the straight-grid (Manhattan) distance to the
+goal as a guide. Belts may cross existing straight belts using junctions, and a small extra cost
+keeps ore tiles free. When several lines must be placed at once and some get blocked, the blocking
+lines are removed and all are routed again (rip-up and reroute).
 
 %=====================================================================
 \section{Experimental Setup}
 %=====================================================================
-\textbf{Level-1 instances.} Four maps (seeds 100--103, disjoint from all other maps) give
-\NRegions{} regions. Each is solved under six budgets
+\textbf{Level-1 test cases.} Four maps (seeds 100--103, not used anywhere else) give \NRegions{}
+regions. Each is solved with six budgets
 $(B^{\Cu},B^{\Gr})\in\{(60,0),(100,0),(150,0),(250,0),(250,100),(500,250)\}$; budgets for which no
-drill can be connected are dropped, leaving \NInst{} instances with \CandMin--\CandMax{} candidate
-drills (median \CandMed). Every solution is checked by an independent feasibility checker.
+drill can be connected are dropped, leaving \NInst{} test cases with \CandMin--\CandMax{} possible
+drills (median \CandMed). Every solution is checked by a separate program that tests all
+constraints.
 
-\textbf{Level-2 maps.} Maps 0--39 for tuning, 40--47 for validation (model selection), and 16
-held-out maps 48--63 for all reported results. The MILP bound uses all layouts cached while
-playing these maps.
+\textbf{Level-2 maps.} Maps 0--39 for tuning, 40--47 for choosing between versions, and 16 unseen
+maps 48--63 for all reported results. The MILP bound uses all layouts computed while playing these
+maps.
 
-\textbf{Parameters.} CP-SAT: 10~s limit, 4 workers, seed 0. SA: 400 iterations, seeds 0--4.
-Lagrangian: 60 subgradient iterations. P2 MILP: SCIP, time limits 120~s and 600~s. Within the
-simulator, uncached layouts are solved with a 0.3~s limit.
+\textbf{Settings.} CP-SAT: 10~s limit, 4 threads, seed 0. SA: 400 iterations, seeds 0--4.
+Lagrangian method: 60 price updates. P2 MILP: SCIP, time limits 120~s and 600~s. Inside the
+simulator, layouts not computed in advance are solved with a 0.3~s limit.
 
 \textbf{Hardware and software.} Intel Core i5-11320H (4 cores, 8 threads), 23~GB RAM, Linux;
 Python 3.14, OR-Tools 9.15 (CP-SAT, GLOP, SCIP), SciPy 1.18 (HiGHS).
 
-\textbf{Baselines.} For P1 the reference is CP-SAT. For P2: a uniformly random valid action, a
-greedy rule (build the nearest affordable region), and a deep Q-network \cite{mnih2015} trained
-by reinforcement learning without rule information.
+\textbf{Baselines.} For P1 the reference is CP-SAT. For P2: a random valid action at every step, a
+greedy rule (build the nearest affordable region), and a deep Q-network (DQN) \cite{mnih2015}, a
+neural network trained only by trial and error (reinforcement learning) without any of the rules
+above.
 
 %=====================================================================
 \section{Results and Discussion}\label{sec:results}
 %=====================================================================
 \subsection{Layout quality (P1)}
-Table~\ref{tab:quality} compares the methods. CP-SAT proves an optimal rate on \ProvenPct\% of
-instances within 10~s; most are solved in well under a second. SA is the best heuristic
-(95.7\% of the CP-SAT rate on average, equal on 57\% of instances) but is about 40 times slower
-than greedy. Over \SASeeds{} seeds its mean ratio is \SAMean{} (standard deviation of the per-seed
-mean \SAStd), so the result does not depend on the seed; taking the best of the five runs per
-instance raises it to \SABestOf. Greedy and the Lagrangian method are
-equally good on average (85\%) and take milliseconds; the Lagrangian method is limited by its
-restriction to spines, which cannot reach drills that are not aligned with a straight belt
+Table~\ref{tab:quality} compares the methods. CP-SAT proves the optimal rate on \ProvenPct\% of the
+test cases within 10~s; most take well under a second. SA is the best heuristic (95.7\% of the
+CP-SAT rate on average, equal on 57\% of cases) but about 40 times slower than greedy. Over
+\SASeeds{} random seeds its average is \SAMean{} (standard deviation \SAStd), so the result does
+not depend on luck; keeping the best of the five runs per case raises it to \SABestOf. Greedy and
+the straight-belt method are equally good on average (85\%) and take milliseconds; the
+straight-belt method cannot reach drills that do not line up with a straight belt
 (Fig.~\ref{fig:layouts}).
 
 \begin{table}[t]
 \centering
-\caption{Layout quality on \NInst{} instances. Rate relative to CP-SAT (mean), share of instances
-with the same rate, and median time.}
+\caption{Layout quality on \NInst{} test cases: rate relative to CP-SAT (mean), share of cases
+with the same rate as CP-SAT, and median time.}
 \label{tab:quality}
-\input{generated/tab_quality.tex}
+\resizebox{\columnwidth}{!}{\input{generated/tab_quality.tex}}
 \end{table}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/layouts.png}
-\caption{One copper region (budget 200 copper) solved by each method. Red squares: drills; arrows:
-belt tree; star: exit tile. CP-SAT's layout is proven optimal.}
+\caption{One copper region (budget 200 copper) solved by each method (``lagrangian'' is the
+straight-belt method). Red squares: drills; arrows: belts; star: exit tile. CP-SAT's layout is
+proven optimal.}
 \label{fig:layouts}
 \end{figure*}
 
-\subsection{Formulation and time limit}
-Table~\ref{tab:form} compares the two ways of enforcing the tree on the same instances. The result
-contradicts the choice we made during development, where a few informal tests had favoured the
-MTZ depth labels: the single-commodity flow model proves optimality on 22 more instances (and on
-every instance the MTZ model proves), and its mean time is lower. On easy instances the two are
-close (median time 0.10~s vs.\ 0.11~s; on instances both prove, flow takes 13\% longer at the
-median). The MTZ model found a strictly better layout in 5 instances and the flow model in 1, so
-for short time limits MTZ is marginally better at finding solutions while flow is better at
-proving them. A plausible reason is that the flow variables give CP-SAT's LP relaxation a little
-more structure (every belt must send one unit towards the root), which helps the bound but adds
-variables to search over. The simulator still uses MTZ; switching is a cheap improvement.
+\subsection{Two ways to write the tree constraint, and the time limit}
+Table~\ref{tab:form} compares the depth numbers (MTZ) and the flow version on the same cases. The
+result goes against the choice we made during development, where a few informal tests had
+favoured MTZ: the flow version proves optimality on 22 more cases (and on every case MTZ proves),
+and it is faster on average. On easy cases the two are close (median 0.10~s vs.\ 0.11~s; on cases
+both prove, flow is 13\% slower at the median). MTZ found a strictly better layout in 5 cases and
+flow in 1, so with short time limits MTZ is slightly better at \emph{finding} good layouts and flow
+is better at \emph{proving} them optimal. A likely reason is that the flow variables carry more
+information into the LP relaxation (every belt must send one unit towards the exit), which
+improves the bound, but they add variables to search over. The simulator still uses MTZ; switching
+would be a cheap improvement.
 
 \begin{table}[t]
 \centering
-\caption{MTZ depth labels vs.\ single-commodity flow in CP-SAT (10~s, 4 workers, \NInst{}
-instances). Proven: share solved to optimality; Wins: instances where this formulation found a
-strictly higher rate; Bound gap: mean (bound/rate $-$ 1) on unproven instances.}
+\caption{MTZ depth numbers vs.\ flow in CP-SAT (10~s, 4 threads, \NInst{} cases). Proven: share
+solved to proven optimality; Wins: cases where this version found a strictly higher rate; Bound
+gap: how far the solver's upper bound lies above the rate found, on cases not proven.}
 \label{tab:form}
-\input{generated/tab_formulation.tex}
+\resizebox{\columnwidth}{!}{\input{generated/tab_formulation.tex}}
 \end{table}
 
-\textbf{Longer time limit.} We re-solved the \TLN{} instances that the MTZ model did not prove at
-10~s with a 60~s limit. CP-SAT then proves \TLProven{} of them optimal, and on \TLRateProven{}
-the rate (but not necessarily the cost tie-break) matches the bound. The rate improved on only
-\TLImproved{} instances (at most +\TLMaxImp\%, never worse), while the mean gap between bound and
-rate fell from \TLGapTen\% to \TLGap\%. So the 10~s solutions are almost always as good as the 60~s
-ones; the extra time goes into the bound. For the planner, where P1 is solved thousands of times
-per game, a short limit is therefore the right trade-off.
+\textbf{Longer time limit.} We solved again, with 60~s, the \TLN{} cases that MTZ did not prove in
+10~s. CP-SAT then proves \TLProven{} of them optimal, and on \TLRateProven{} the rate (though not
+necessarily the copper cost) reaches the bound. The rate improved on only \TLImproved{} cases (at
+most +\TLMaxImp\%, never worse), while the average gap between bound and rate fell from
+\TLGapTen\% to \TLGap\%. So the 10~s layouts are almost always as good as the 60~s ones; the extra
+time mostly improves the proof, not the layout. The planner solves P1 thousands of times per game,
+so a short time limit is the right choice.
 
 \subsection{Upper bounds for P1}
-The LP bound of Section~\ref{sec:form} is weak: it exceeds the CP-SAT rate by \LPGapMean\% on
-average (median \LPGapMedian\%), because without the tree variables one belt tile can
-``serve'' every drill around it and the belt cost of reaching the exit is nearly free.
-Fig.~\ref{fig:quality} (right) shows the long tail. CP-SAT's own dual bound is tight on solved
-instances but on the unproven ones still lies \UnprovenGap\% above the best rate found. This is
-the main weakness of the formulation: the MTZ model propagates well but its relaxation is poor, so
-optimality is proven by search rather than by the bound. A stronger relaxation, e.g.\ directed
-cut constraints from the Steiner-tree literature \cite{ljubic2006pcst}, would be the natural next
-step.
+The simple LP bound of Section~\ref{sec:form} is far from the optimum: on average it is
+\LPGapMean\% above the CP-SAT rate (median \LPGapMedian\%). Without the tree constraints a single
+belt tile can ``serve'' every drill around it, and reaching the exit costs almost nothing.
+Fig.~\ref{fig:quality} (right) shows the spread. CP-SAT's own bound is exact on solved cases, but
+on the unproven ones it still lies \UnprovenGap\% above the best rate found. This is the main
+weakness of the model: its constraints let the solver deduce a lot, but its LP relaxation is poor,
+so optimality is proven by search rather than by the bound. Stronger tree constraints would be the
+natural next step.
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/quality.png}
-\caption{Left: rate relative to CP-SAT vs.\ solve time per instance. Right: LP relaxation bound
+\caption{Left: rate relative to CP-SAT vs.\ solve time per case. Right: how far the LP bound lies
 above the CP-SAT rate.}
 \label{fig:quality}
 \end{figure}
 
-\subsection{Budget sensitivity}
-Fig.~\ref{fig:budget} sweeps the copper budget for the largest copper region. The optimal rate
-grows almost linearly up to about 220 copper and then saturates at the belt capacity
-(\ref{eq:cap}) of 5~items/s. Two observations matter for the planner. First, at small budgets the
-time-limited CP-SAT is not always best: at 80 copper SA (1.66) and the Lagrangian method (1.85)
-beat CP-SAT (1.57), which is why the simulator warm-starts CP-SAT with the greedy layout. Second,
-above saturation the second objective (cost) is minimized poorly: layouts with the same rate cost
-234--287 copper. With the lexicographic objective (\ref{eq:obj}), the solver spends its time on the
-rate, and the small cost term rarely drives the search.
+\subsection{Effect of the budget}
+Fig.~\ref{fig:budget} varies the copper budget for the largest copper region. The optimal rate
+grows almost linearly up to about 220 copper and then stops at the belt capacity (\ref{eq:cap}) of
+5~items/s. Two observations matter for the planner. First, at small budgets the time-limited
+CP-SAT is not always best: at 80 copper SA (1.66) and the straight-belt method (1.85) beat CP-SAT
+(1.57), which is why the simulator gives CP-SAT the greedy layout as a start. Second, once the rate
+hits the capacity, the second goal (low cost) is handled poorly: layouts with the same rate cost
+234--287 copper. With the two-level objective (\ref{eq:obj}) the solver spends its time on the
+rate, and the small cost term rarely steers the search.
 
 \begin{figure}[t]
 \centering
@@ -403,24 +428,25 @@ rate, and the small cost term rarely drives the search.
 \end{figure}
 
 \subsection{Routing}
-On 40 maps per wall density, the Manhattan distance from a region to the core is wrong for 5.7\%,
-23.2\% and 31.3\% of regions at 10\%, 20\% and 30\% walls (up to 55 extra tiles), so the line
-cost $e_t$ must come from a real path search. A* expands 230--300 nodes per route against
-1,500--1,900 for Dijkstra. When six lines are routed in a crowded 20$\times$20 grid, sequential A*
-routes all of them in 16.5\% of 200 cases, rip-up-and-reroute in 47.5\% (5.2 of 6 lines on
-average).
+On 40 maps per wall density, the straight-grid distance from a region to the core is wrong for
+5.7\%, 23.2\% and 31.3\% of regions at 10\%, 20\% and 30\% walls (up to 55 extra tiles), so the
+line cost $e_t$ must come from a real path search. A* looks at 230--300 tiles per route, against
+1,500--1,900 for Dijkstra. When six lines are placed in a crowded 20$\times$20 grid, routing them
+one after another succeeds for all six in 16.5\% of 200 cases, rip-up and reroute in 47.5\% (5.2
+of 6 lines on average).
 
 \subsection{Build order (P2)}
-Table~\ref{tab:level2} and Fig.~\ref{fig:maps} show the planners on the 16 held-out maps. The MILP
-bound (\MILPBound, the better of the 120~s and 600~s runs per map) is 6\% below the LP bound, so the
-one-action-per-step constraint matters. SCIP did not prove optimality on any map, so the value is a
-dual bound; but with 600~s it also finds relaxed plans worth 91.8k on average, so the optimum of
-the relaxation lies within 4.6\% (at most 8\%) of the reported bound.
+Table~\ref{tab:level2} and Fig.~\ref{fig:maps} show the planners on the 16 unseen maps. The MILP
+bound (\MILPBound, the better of the 120~s and 600~s runs per map) is 6\% below the LP bound, so
+the one-action-per-step rule matters. SCIP did not finish on any map, so the value is the best
+bound it proved before the time limit. With 600~s it also found plans for the relaxed model worth
+91.8k on average, so the true optimum of the relaxed model lies within 4.6\% (at most 8\%) of the
+reported bound.
 
 \begin{table}[t]
 \centering
-\caption{Build-order planners on 16 held-out maps: mean score, mean per-map percentage of the
-MILP upper bound, and time per game (``--'': not measured; rules take under 1~s).}
+\caption{Build-order planners on 16 unseen maps: mean score, mean per-map percentage of the MILP
+upper bound, and time per game (``--'': not measured; rules take under 1~s).}
 \label{tab:level2}
 \resizebox{\columnwidth}{!}{\input{generated/tab_level2.tex}}
 \end{table}
@@ -428,57 +454,56 @@ MILP upper bound, and time per game (``--'': not measured; rules take under 1~s)
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.8\textwidth]{figures/level2_maps.pdf}
-\caption{Score per held-out map for four planners, with the MILP upper bound of each map.}
+\caption{Score per unseen map for four planners, with the MILP upper bound of each map.}
 \label{fig:maps}
 \end{figure*}
 
-Tuning the six parameters of the index rule raises the score from 64.6k to 69.6k (on the training
-maps from 62.2k to 70.1k). The largest effects come from building three presses instead of one and
-from discounting cost when copper accumulates ($k>0$): a pure ratio rule keeps buying small, cheap
-improvements while its copper stock grows unused. Rollout on the tuned rule adds another 7.8k and
-beats the tuned rule on all 16 maps, as the rollout improvement property predicts; it needs about
-six full-game simulations per step. Proposing candidates with the learned policy and searching to
-depth 2 gives the best result (78.1k, 82\% of the bound), but the difference to plain rollout
-(0.7k) is within the run-to-run noise of about $\pm$1--2k caused by the 0.3~s limit on uncached
-layouts. The policy network alone (70.3k) is no better than the tuned rule it imitated: the gains
-come from the search, not from the learned policy.
+Tuning the six parameters of the rule raises the score from 64.6k to 69.6k (on the training maps
+from 62.2k to 70.1k). The biggest effects come from building three presses instead of one and from
+caring less about cost when copper piles up ($k>0$): the plain value-per-copper rule keeps buying
+small, cheap improvements while its copper stock grows unused. The look-ahead on the tuned rule
+adds another 7.8k and beats the tuned rule on all 16 maps, as the guarantee above predicts; it
+needs about six full-game simulations per step. Letting the network suggest moves and searching
+two steps deep gives the best result (78.1k, 82\% of the bound), but its lead over the plain
+look-ahead (0.7k) is within the run-to-run noise of about $\pm$1--2k caused by the 0.3~s limit on
+new layouts. The network alone (70.3k) is no better than the tuned rule it learned from: the gains
+come from the search, not from the network.
 
 \textbf{How far from optimal?} The best planner reaches 82\% of the bound and 85\% of the best
-relaxed plan SCIP found. The solver gap therefore explains only a few percent; the rest is an
-upper estimate of the sub-optimality, of which part is slack in the relaxation itself, which allows
-fractional layouts, free belt lines to the core and no spatial conflicts between regions. The ratio
-to the bound varies little across maps (71--89\%, Fig.~\ref{fig:maps}), which suggests a systematic slack of the relaxation
+relaxed plan SCIP found. So the solver's unfinished search explains only a few percent of the gap.
+The rest is partly real room for better plans and partly the simplifications of the relaxed model
+(fractional layouts, free belt lines, no blocking between regions). The ratio to the bound varies
+little across maps (71--89\%, Fig.~\ref{fig:maps}), which suggests the model's simplifications
 rather than a few badly planned maps, but we cannot yet separate the two parts.
 
 \subsection{Discussion}
-The results support the choice of methods. P1 is small but highly combinatorial; a
-constraint-programming/SAT solver proves optimality on most instances in under a second, while its
-LP relaxation is too weak for an LP-based approach to work well. The structure of P1 (a tree that
-grows from an exit) is what makes the greedy decoder and SA effective: every decoded solution is
-feasible. P2 has a long horizon and nonlinear compounding in the real game, so it is solved
-heuristically, but its linear relaxation still provides the yardstick that tells us how much is
-left to gain.
+The results support the choice of methods. P1 is small but full of discrete choices; a solver
+based on logical deduction proves optimality on most cases in under a second, while the LP
+relaxation is too weak for a purely LP-based approach to work well. Because the belt tree always
+grows from an exit, the greedy builder and SA produce only valid layouts, which makes them
+effective. P2 has a long horizon and income that compounds over time, so it is solved by
+heuristics, but its relaxed model still gives the yardstick that tells us how much is left to gain.
 
 %=====================================================================
 \section{Conclusion and Limitations}
 %=====================================================================
-We formulated the layout of an ore region in a factory-building game as a 0-1 integer program with
-an MTZ-constrained conveyor tree, solved it exactly with CP-SAT, and compared three
-structure-exploiting heuristics. On top of it, we bounded the 30-minute build-order problem with a
-mixed-integer relaxation and showed that rollout-based planners reach 81--82\% of that bound,
-against 68\% for the natural cost-ratio rule.
+We wrote the layout of an ore region in a factory-building game as an integer program with a
+conveyor-tree constraint, solved it exactly with CP-SAT, and compared three heuristics that use
+the problem's structure. On top of it, we bounded the 30-minute build-order problem with a relaxed
+mixed-integer model and showed that look-ahead planners reach 81--82\% of that bound, against
+68\% for the plain value-per-copper rule.
 
-\textbf{Limitations.} (i) The simulator is a steady-state flow model: it ignores belt travel time
-and drill warm-up. A replay of one plan in the real game delivered 89\% of the simulated value.
-(ii) CP-SAT is time-limited; at small budgets heuristics sometimes win, and cost is poorly
-minimized once the rate saturates. (iii) The LP bound of P1 and the MILP bound of P2 are loose,
-so the true optimality gap of the planners is unknown. (iv) Results use one generator and one
-seed per planner; differences below about 2k are within evaluation noise. (v) Only the first tier
-of the game's technology (copper to graphite) is modelled; power, silicon and liquids are not.
+\textbf{Limitations.} (i) The simulator models steady flows: it ignores belt travel time and drill
+start-up. Replaying one plan in the real game gave 89\% of the simulated value. (ii) CP-SAT has a
+time limit; at small budgets heuristics sometimes win, and the cost is not well minimized once the
+rate reaches the belt capacity. (iii) The LP bound of P1 and the MILP bound of P2 are loose, so the
+true distance of the planners from the optimum is unknown. (iv) Each planner was run once on one
+map generator; differences below about 2k are within noise. (v) Only the first technology level of
+the game (copper to graphite) is modelled; power, silicon and liquids are not.
 
-Future work: switching the planner to the flow formulation, which proved more instances,
-stronger relaxations for P1 (directed cuts), closing the P2 gap with a column
-generation or a Benders decomposition between the two levels, and faster rollouts.
+Future work: switching the planner to the flow version, which proved more cases; stronger tree
+constraints for P1; narrowing the P2 gap by letting the two levels exchange information (for
+example by generating new layouts on demand, known as column generation); and faster look-ahead.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

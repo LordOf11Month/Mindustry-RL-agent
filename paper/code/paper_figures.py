@@ -1,8 +1,8 @@
 """Figures and LaTeX tables of the optimization paper (paper/). Reads only result files, except
 the graphical abstract, which replays one tuned-rule game (0.5 s) to draw a finished map.
 
-    python scripts/paper_figures.py            # everything
-    python scripts/paper_figures.py tables     # only paper/generated/*.tex
+    python paper/code/paper_figures.py            # everything
+    python paper/code/paper_figures.py tables     # only paper/generated/*.tex
 """
 import csv
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import matplotlib  # noqa: E402
@@ -52,17 +52,17 @@ def level2():
     out = {
         "Random valid action": (per_map(ev, "random"), None),
         "Greedy (nearest region)": (per_map(ev, "greedy"), None),
-        "DQN (pure RL, learned embeddings)": (per_map(ev, "dqn_learned"), None),
-        "Cost-ratio index rule": (per_map(ev, "cost_ratio"), None),
-        "Tuned index rule": (per_map(T / "test_moderule.csv"), 0.4),
+        "DQN (reinforcement learning)": (per_map(ev, "dqn_learned"), None),
+        "Value-per-copper rule": (per_map(ev, "cost_ratio"), None),
+        "Tuned rule": (per_map(T / "test_moderule.csv"), 0.4),
         "Policy network alone": (per_map(T / "test_modenet.csv"), None),
-        "Rollout on tuned rule": (per_map(T / "lookahead_test.csv"), None),
-        "Policy net + rollout, depth 1": (per_map(T / "test_modesearchdepth1.csv"), None),
-        "Policy net + rollout, depth 2": (per_map(T / "test_modesearchdepth2beam2.csv"), None),
+        "Look-ahead on tuned rule": (per_map(T / "lookahead_test.csv"), None),
+        "Network + look-ahead, depth 1": (per_map(T / "test_modesearchdepth1.csv"), None),
+        "Network + look-ahead, depth 2": (per_map(T / "test_modesearchdepth2beam2.csv"), None),
     }
     for name, f in (("Policy network alone", "test_modenet.csv"),
-                    ("Policy net + rollout, depth 1", "test_modesearchdepth1.csv"),
-                    ("Policy net + rollout, depth 2", "test_modesearchdepth2beam2.csv")):
+                    ("Network + look-ahead, depth 1", "test_modesearchdepth1.csv"),
+                    ("Network + look-ahead, depth 2", "test_modesearchdepth2beam2.csv")):
         out[name] = (out[name][0], float(np.mean([float(r["seconds"]) for r in rows(T / f)])))
     return out
 
@@ -93,7 +93,7 @@ def tex_quality():
              r"Method & Rate / CP-SAT & Equal to CP-SAT & Median time \\", r"\midrule"]
     t = np.array([float(r["cpsat_s"]) for r in q])
     lines.append(f"CP-SAT (10 s, 4 threads) & 1.000 & 100\\% & {np.median(t):.2f} s \\\\")
-    for m, name in (("sa", "Simulated annealing"), ("greedy", "Greedy tree growth"), ("lagrangian", "Lagrangian (spines)")):
+    for m, name in (("sa", "Simulated annealing"), ("greedy", "Greedy tree growth"), ("lagrangian", "Straight belts (Lagrangian)")):
         r_ = np.array([float(r[f"{m}_rate"]) for r in q]) / ref
         t = np.array([float(r[f"{m}_s"]) for r in q])
         lines.append(f"{name} & {r_.mean():.3f} & {(r_ >= 1 - 1e-9).mean() * 100:.0f}\\% & "
@@ -188,8 +188,8 @@ def make_tables():
 def fig_level2():
     L = level2()
     mb = bound_milp()
-    show = [("Cost-ratio index rule", "C7"), ("Tuned index rule", "C0"), ("Rollout on tuned rule", "C2"),
-            ("Policy net + rollout, depth 2", "C3")]
+    show = [("Value-per-copper rule", "C7"), ("Tuned rule", "C0"), ("Look-ahead on tuned rule", "C2"),
+            ("Network + look-ahead, depth 2", "C3")]
     order = sorted(TEST, key=lambda m: mb[m])
     x = np.arange(len(order))
     fig, ax = plt.subplots(figsize=(7.0, 3.0))
@@ -250,13 +250,13 @@ def fig_graphical_abstract():
            " s.t. set packing, drill-belt\n"
            "  adjacency, belt tree (MTZ),\n"
            "  belt capacity, Cu/graphite budget\n"
-           " -> CP-SAT, SA, greedy, Lagrangian\n\n"
+           " -> CP-SAT exact; greedy, SA,\n    straight-belt heuristics\n\n"
            "Level 2: build order, 60 x 30 s\n"
            " which region/layout/press when,\n"
            "  spending limited by income\n"
-           " -> MILP relaxation: upper bound\n"
-           " -> tuned index rule, rollout,\n"
-           "    policy net + rollout tree")
+           " -> relaxed MILP: upper bound\n"
+           " -> rules, look-ahead,\n"
+           "    network + look-ahead")
     ax.text(0.0, 0.5, txt, fontsize=8.3, va="center", family="monospace",
             bbox=dict(boxstyle="round", fc="#f3f3f3", ec="0.6"))
     ax.set_title("3. Two coupled optimization problems", fontsize=10)
@@ -265,8 +265,8 @@ def fig_graphical_abstract():
     L = level2()
     mb = bound_milp()
     ax = fig.add_subplot(gs[3])
-    names = [("Cost-ratio rule", "Cost-ratio index rule"), ("Tuned rule", "Tuned index rule"),
-             ("Rollout", "Rollout on tuned rule"), ("Net + rollout", "Policy net + rollout, depth 2")]
+    names = [("Value/Cu rule", "Value-per-copper rule"), ("Tuned rule", "Tuned rule"),
+             ("Look-ahead", "Look-ahead on tuned rule"), ("Net + look-ahead", "Network + look-ahead, depth 2")]
     vals = [np.mean([L[k][0][m] for m in TEST]) / 1000 for _, k in names]
     bars = ax.barh([n for n, _ in names], vals, color=["C7", "C0", "C2", "C3"])
     b = np.mean([mb[m] for m in TEST]) / 1000

@@ -1,6 +1,6 @@
 """Solve every region of every map at all cached budget levels (PLAN.md 5.1), in parallel.
 
-    python scripts/precompute.py --seeds 0-95 --workers 8
+    python paper/code/precompute.py --seeds 0-95 --workers 8
 """
 import argparse
 import sys
@@ -8,7 +8,7 @@ import time
 from multiprocessing import Pool
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mdplan.sim import CU_LEVELS, GR_LEVELS, load_mapdata, save_cache  # noqa: E402
 

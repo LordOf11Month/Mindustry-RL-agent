@@ -1,10 +1,10 @@
 """Extra experiments for the optimization paper (results/paper/). They complement
-scripts/run_opt_experiments.py (results/opt/) and use the same 336 instances.
+paper/code/run_opt_experiments.py (results/opt/) and use the same 336 instances.
 
-    python scripts/paper_experiments.py formulation   # depth labels (MTZ) vs single-commodity flow
-    python scripts/paper_experiments.py timelimit     # re-solve the instances not proven at 10 s with 60 s
-    python scripts/paper_experiments.py sa_seeds      # simulated annealing over 5 seeds
-    python scripts/paper_experiments.py bound_long    # build-order MILP bound with a 600 s limit
+    python paper/code/paper_experiments.py formulation   # depth labels (MTZ) vs single-commodity flow
+    python paper/code/paper_experiments.py timelimit     # re-solve the instances not proven at 10 s with 60 s
+    python paper/code/paper_experiments.py sa_seeds      # simulated annealing over 5 seeds
+    python paper/code/paper_experiments.py bound_long    # build-order MILP bound with a 600 s limit
 """
 import argparse
 import csv
@@ -15,7 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mdplan import packing  # noqa: E402
 from run_opt_experiments import BUDGETS, instances  # noqa: E402

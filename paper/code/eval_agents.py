@@ -1,7 +1,7 @@
 """Compare baselines and trained agents on held-out maps (PLAN.md section 8).
 
-    python scripts/eval_agents.py --agents feature=results/dqn_feature/best.pt learned=results/dqn_learned/best.pt
-    python scripts/eval_agents.py --no-titanium-trained ... (see --help)
+    python paper/code/eval_agents.py --agents feature=results/dqn_feature/best.pt learned=results/dqn_learned/best.pt
+    python paper/code/eval_agents.py --no-titanium-trained ... (see --help)
 """
 import argparse
 import csv
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mdplan.baselines import POLICIES, run_episode, static_optimum  # noqa: E402
 from mdplan.env import MindustryEnv  # noqa: E402

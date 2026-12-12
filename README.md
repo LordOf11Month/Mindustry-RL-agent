@@ -55,27 +55,27 @@ python3 -m venv --system-site-packages .venv
 Each sub-command writes CSV files and figures to `results/opt/` with fixed seeds.
 
 ```bash
-.venv/bin/python scripts/run_opt_experiments.py quality
+.venv/bin/python paper/code/run_opt_experiments.py quality
 ```
 
 ```bash
-.venv/bin/python scripts/run_opt_experiments.py budget
+.venv/bin/python paper/code/run_opt_experiments.py budget
 ```
 
 ```bash
-.venv/bin/python scripts/run_opt_experiments.py routing
+.venv/bin/python paper/code/run_opt_experiments.py routing
 ```
 
 ```bash
-.venv/bin/python scripts/run_opt_experiments.py multinet
+.venv/bin/python paper/code/run_opt_experiments.py multinet
 ```
 
 ```bash
-.venv/bin/python scripts/run_opt_experiments.py production
+.venv/bin/python paper/code/run_opt_experiments.py production
 ```
 
 ```bash
-.venv/bin/python scripts/run_opt_experiments.py figure
+.venv/bin/python paper/code/run_opt_experiments.py figure
 ```
 
 ## Deep-learning experiments
@@ -85,7 +85,7 @@ Maps 0–39 are for training, 40–47 for validation (model selection), 48–63 
 1. Precompute region layouts at all budget levels (slow; uses `--workers` CPU cores):
 
 ```bash
-.venv/bin/python scripts/precompute.py --seeds 0-63 --workers 4
+.venv/bin/python paper/code/precompute.py --seeds 0-63 --workers 4
 ```
 
 2. Train (`--mode feature | learned | hybrid | onehot`):
@@ -97,7 +97,7 @@ Maps 0–39 are for training, 40–47 for validation (model selection), 48–63 
 3. Compare with the baselines on the held-out maps:
 
 ```bash
-.venv/bin/python scripts/eval_agents.py --agents feature=results/dqn_feature/best.pt
+.venv/bin/python paper/code/eval_agents.py --agents feature=results/dqn_feature/best.pt
 ```
 
 4. Training curves and the embedding plot:

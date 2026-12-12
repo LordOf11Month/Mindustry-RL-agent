@@ -1,8 +1,8 @@
 """Score and time the policy network alone and the network-guided search on a range of maps.
 
-    python scripts/eval_policy_search.py --agent results/dqfd_tuned/best.pt --maps 40-47 --mode net
-    python scripts/eval_policy_search.py --agent results/dqfd_tuned/best.pt --mode search --depth 2 --beam 2
-    python scripts/eval_policy_search.py --mode rule            # the tuned rule, for comparison
+    python paper/code/eval_policy_search.py --agent results/dqfd_tuned/best.pt --maps 40-47 --mode net
+    python paper/code/eval_policy_search.py --agent results/dqfd_tuned/best.pt --mode search --depth 2 --beam 2
+    python paper/code/eval_policy_search.py --mode rule            # the tuned rule, for comparison
 
 Search candidates: the network's top-k moves + the tuned rule's choice + WAIT + PRESS; leaves are
 valued by tuned-rule playouts. --agent none searches over the rule's candidates only.
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mdplan.baselines import run_episode  # noqa: E402
 from mdplan.env import MindustryEnv  # noqa: E402

@@ -1,13 +1,13 @@
 """Optimization experiments (PLAN.md 5.4 and 12.2). Every table and figure of the optimization
 paper comes from one sub-command; all use fixed seeds. They do not depend on the DQN.
 
-    python scripts/run_opt_experiments.py quality     # exact vs greedy vs SA vs Lagrangian; LP gap
-    python scripts/run_opt_experiments.py budget      # budget sensitivity of one region
-    python scripts/run_opt_experiments.py routing     # how often Manhattan is wrong; A* work
-    python scripts/run_opt_experiments.py multinet    # sequential routing vs rip-up-and-reroute
-    python scripts/run_opt_experiments.py production  # production LP, shadow prices
-    python scripts/run_opt_experiments.py figure      # example layouts (graphical-abstract material)
-    python scripts/run_opt_experiments.py all
+    python paper/code/run_opt_experiments.py quality     # exact vs greedy vs SA vs Lagrangian; LP gap
+    python paper/code/run_opt_experiments.py budget      # budget sensitivity of one region
+    python paper/code/run_opt_experiments.py routing     # how often Manhattan is wrong; A* work
+    python paper/code/run_opt_experiments.py multinet    # sequential routing vs rip-up-and-reroute
+    python paper/code/run_opt_experiments.py production  # production LP, shadow prices
+    python paper/code/run_opt_experiments.py figure      # example layouts (graphical-abstract material)
+    python paper/code/run_opt_experiments.py all
 """
 import argparse
 import csv
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import matplotlib  # noqa: E402
 

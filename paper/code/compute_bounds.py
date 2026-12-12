@@ -1,6 +1,6 @@
 """Upper bounds on the achievable score (mdplan/bound.py) for a range of maps.
 
-    python scripts/compute_bounds.py --seeds 48-63 --time-limit 120 --out results/bounds.csv
+    python paper/code/compute_bounds.py --seeds 48-63 --time-limit 120 --out results/bounds.csv
 """
 import argparse
 import csv
@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mdplan.bound import planning_bound  # noqa: E402
 from mdplan.sim import load_mapdata  # noqa: E402

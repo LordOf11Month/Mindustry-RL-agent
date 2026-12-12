@@ -1,6 +1,6 @@
 """Score the tuned rule, and optionally a lookahead on top of it, on a range of maps.
 
-    python scripts/eval_tuned.py --params results/tuned_rule.json --maps 40-47 --lookahead --k 3
+    python paper/code/eval_tuned.py --params results/tuned_rule.json --maps 40-47 --lookahead --k 3
 """
 import argparse
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from mdplan.baselines import run_episode  # noqa: E402
 from mdplan.env import MindustryEnv  # noqa: E402

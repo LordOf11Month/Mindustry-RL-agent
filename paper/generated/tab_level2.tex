@@ -1,0 +1,18 @@
+\begin{tabular}{lrrr}
+\toprule
+Method & Mean value & \% of MILP bound & s/game \\
+\midrule
+Random valid action & 26.5k & 27.8 & -- \\
+Greedy (nearest region) & 53.4k & 56.0 & -- \\
+DQN (pure RL, learned embeddings) & 57.4k & 60.6 & -- \\
+Cost-ratio index rule & 64.6k & 67.5 & -- \\
+Tuned index rule & 69.6k & 72.7 & 0.4 \\
+Policy network alone & 70.3k & 73.4 & 3.5 \\
+Rollout on tuned rule & 77.4k & 80.7 & -- \\
+Policy net + rollout, depth 1 & 77.3k & 80.7 & 52 \\
+Policy net + rollout, depth 2 & 78.1k & 81.6 & 103 \\
+\midrule
+MILP upper bound (one action/step) & 95.9k & 100.0 & -- \\
+LP upper bound & 101.6k & 105.9 & -- \\
+\bottomrule
+\end{tabular}

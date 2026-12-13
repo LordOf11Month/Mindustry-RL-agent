@@ -142,13 +142,13 @@ def numbers():
     st = np.array([r["cpsat_status"] for r in q])
     bnd = np.array([float(r["cpsat_bound"]) for r in q])
     lp = np.array([float(r["lp_bound"]) for r in q])
-    proven = (st == "OPTIMAL") | (ref >= bnd - 1e-6)
+    proven = (st == "OPTIMAL") | (ref >= bnd - 3e-5)  # bound adds at most budget/(20000*1000)
     cands = np.array([float(r["candidates"]) for r in q])
     N = {"NInst": len(q), "NRegions": len({(r["map"], r["region"]) for r in q}),
          "ProvenPct": f"{proven.mean() * 100:.1f}",
          "LPGapMean": f"{(lp / ref - 1).mean() * 100:.0f}", "LPGapMedian": f"{np.median(lp / ref - 1) * 100:.0f}",
          "UnprovenGap": f"{(bnd[~proven] / ref[~proven] - 1).mean() * 100:.0f}",
-         "CandMin": int(cands.min()), "CandMed": f"{np.median(cands):.0f}", "CandMax": int(cands.max())}
+         "CandMin": int(cands.min()), "CandMed": f"{np.median(cands):g}", "CandMax": int(cands.max())}
     sa = RES / "paper" / "sa_seeds.csv"
     if sa.exists():
         ik = instance_keys()
@@ -163,7 +163,7 @@ def numbers():
     if tl.exists():
         t = rows(tl)
         N.update({"TLN": len(t), "TLProven": sum(r["status_60s"] == "OPTIMAL" for r in t),
-                  "TLRateProven": sum(float(r["bound_60s"]) <= float(r["rate_60s"]) + 1e-6 for r in t),
+                  "TLRateProven": sum(float(r["bound_60s"]) <= float(r["rate_60s"]) + 3e-5 for r in t),
                   "TLGapTen": f"{np.mean([float(r['bound_10s']) / float(r['rate_10s']) - 1 for r in t if float(r['rate_10s']) > 0]) * 100:.0f}",
                   "TLMaxImp": f"{max(float(r['rate_60s']) / float(r['rate_10s']) - 1 for r in t if float(r['rate_10s']) > 0) * 100:.1f}",
                   "TLImproved": sum(float(r["rate_60s"]) > float(r["rate_10s"]) + 1e-9 for r in t),

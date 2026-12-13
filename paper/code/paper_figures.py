@@ -209,6 +209,9 @@ def fig_level2():
 
 
 def fig_graphical_abstract():
+    """One landscape image, 2.6:1 (the usual 13 x 5 cm graphical-abstract shape), readable small:
+    the game -> layout of one ore field (integer program) -> build order measured against a bound."""
+    from matplotlib.patches import FancyArrowPatch
     from mdplan import constants as C, packing, routing
     from mdplan.baselines import run_episode
     from mdplan.env import MindustryEnv
@@ -217,19 +220,29 @@ def fig_graphical_abstract():
     from mdplan.tuned_rule import make_rule
     from mdplan.viz import draw_layout, map_image
 
-    fig = plt.figure(figsize=(15, 4.8))
-    gs = fig.add_gridspec(1, 4, width_ratios=[1.0, 0.7, 1.25, 1.2], wspace=0.65)
+    q = rows(RES / "opt" / "quality.csv")
+    ref = np.array([float(r["cpsat_rate"]) for r in q])
+    bnd = np.array([float(r["cpsat_bound"]) for r in q])
+    proven = np.mean(np.array([r["cpsat_status"] == "OPTIMAL" for r in q]) | (ref >= bnd - 3e-5)) * 100
 
-    # 1. generated map after a 30-minute plan
+    fig = plt.figure(figsize=(7.8, 3.0))
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.0, 0.82, 1.35], wspace=0.30,
+                          left=0.01, right=0.985, top=0.80, bottom=0.17)
+    tkw = dict(fontsize=8.5, weight="bold", loc="left")
+    skw = dict(fontsize=6.6, va="top", ha="left", color="0.25")
+
+    # 1. the game: a generated map after a 30-minute plan
     params = json.loads((RES / "tuned_rule.json").read_text())["best"]
     env = MindustryEnv([48], rule_params=params)
     run_episode(env, make_rule(params), map_seed=48, seed=0)
     ax = fig.add_subplot(gs[0])
     ax.imshow(map_image(env.md.gmap, env.world), interpolation="nearest")
-    ax.set_title("1. Generated 48x48 map after a 30-min plan\n(red drills, black belts, green presses, core)", fontsize=10)
     ax.set_xticks([]), ax.set_yticks([])
+    ax.set_title("1  The game", **tkw)
+    ax.text(0, -0.04, "Place drills on ore, connect them with\nbelts to the core, and decide what to\n"
+            "build when. 30 min, start: 200 copper.\nRed: drills, black: belts, green: presses.", transform=ax.transAxes, **skw)
 
-    # 2. one region solved exactly
+    # 2. layout of one ore field, solved exactly
     g = generate_map(101)
     regs, _ = extract_regions(g)
     dist = routing.bfs_dist(g.buildable(), routing.core_ports(g))
@@ -239,50 +252,45 @@ def fig_graphical_abstract():
     lay = packing.solve_cpsat(p, time_limit=10, workers=4)
     ax = fig.add_subplot(gs[1])
     draw_layout(ax, p, lay, res)
-    ax.set_title(f"2. Level 1: 0-1 ILP per region\n(drills + conveyor tree, CP-SAT)\n"
-                 f"{lay.rate:.2f} items/s for {lay.total_cu} Cu", fontsize=10)
+    ax.set_xticks([]), ax.set_yticks([])
+    ax.set_title("2  Where to build", **tkw)
+    ax.text(0, -0.04, f"Red: drills, \u2192: belts, \u2605: core.\nInteger program (no overlap, one\n"
+            f"belt tree, budget): CP-SAT proves\nthe optimum in {proven:.0f}% (median 0.2 s).",
+            transform=ax.transAxes, **skw)
 
-    # 3. text box with the two problems
-    ax = fig.add_subplot(gs[2])
-    ax.axis("off")
-    txt = ("Level 1: layout of one region\n"
-           r" max $\sum_p \rho_p x_p$  (0-1 ILP)" "\n"
-           " s.t. set packing, drill-belt\n"
-           "  adjacency, belt tree (MTZ),\n"
-           "  belt capacity, Cu/graphite budget\n"
-           " -> CP-SAT exact; greedy, SA,\n    straight-belt heuristics\n\n"
-           "Level 2: build order, 60 x 30 s\n"
-           " which region/layout/press when,\n"
-           "  spending limited by income\n"
-           " -> relaxed MILP: upper bound\n"
-           " -> rules, look-ahead,\n"
-           "    network + look-ahead")
-    ax.text(0.0, 0.5, txt, fontsize=8.3, va="center", family="monospace",
-            bbox=dict(boxstyle="round", fc="#f3f3f3", ec="0.6"))
-    ax.set_title("3. Two coupled optimization problems", fontsize=10)
-
-    # 4. results
+    # 3. build order: planners against the proven upper bound
     L = level2()
     mb = bound_milp()
-    ax = fig.add_subplot(gs[3])
-    names = [("Value/Cu rule", "Value-per-copper rule"), ("Tuned rule", "Tuned rule"),
-             ("Look-ahead", "Look-ahead on tuned rule"), ("Net + look-ahead", "Network + look-ahead, depth 2")]
-    vals = [np.mean([L[k][0][m] for m in TEST]) / 1000 for _, k in names]
-    bars = ax.barh([n for n, _ in names], vals, color=["C7", "C0", "C2", "C3"])
-    b = np.mean([mb[m] for m in TEST]) / 1000
-    ax.axvline(b, c="k", ls="--")
-    ax.text(b - 1, -0.65, f"upper bound {b:.1f}k ", fontsize=8.5, va="bottom", ha="right")
-    pct = [np.mean([L[k][0][m] / mb[m] for m in TEST]) * 100 for _, k in names]  # as in the table
-    for bar, v, pc in zip(bars, vals, pct):
-        ax.text(v - 1.5, bar.get_y() + bar.get_height() / 2, f"{v:.1f}k ({pc:.0f}%)", va="center",
-                ha="right", fontsize=8.5, color="white", weight="bold")
-    ax.set_xlim(0, b * 1.12)
-    ax.set_ylim(3.6, -0.9)
-    ax.set_xlabel("mean weighted items on 16 held-out maps (k)")
-    ax.set_title("4. Result: plans vs. proven upper bound", fontsize=10)
-    fig.suptitle("Factory layout and build-order optimization in a Mindustry-like game", fontsize=13, y=1.02)
-    fig.savefig(FIG / "graphical_abstract.png", dpi=200, bbox_inches="tight")
-    fig.savefig(FIG / "graphical_abstract.pdf", bbox_inches="tight")
+    ax = fig.add_subplot(gs[2])
+    names = [("Value-per-copper rule", "Value-per-copper rule"), ("Tuned rule", "Tuned rule"),
+             ("Look-ahead", "Look-ahead on tuned rule"), ("Network + look-ahead", "Network + look-ahead, depth 2")]
+    pct = [np.mean([L[k][0][m] / mb[m] for m in TEST]) * 100 for _, k in names]  # as in the paper's table
+    y = np.arange(len(names))
+    bars = ax.barh(y, pct, color=["0.6", "C0", "C2", "C3"], height=0.5)
+    for yi, (n, _), pc in zip(y, names, pct):
+        ax.text(1, yi - 0.33, n, fontsize=7.2, va="bottom", ha="left")
+        ax.text(pc - 2, yi, f"{pc:.0f}%", va="center", ha="right", fontsize=8, color="white", weight="bold")
+    ax.axvline(100, c="k", ls="--", lw=1.2)
+    ax.text(98.5, -0.62, "upper bound", fontsize=6.8, ha="right", va="top", color="0.1")
+    ax.set_xlim(0, 104)
+    ax.set_ylim(3.45, -0.75)
+    ax.set_yticks([])
+    ax.tick_params(axis="x", labelsize=6.5)
+    ax.set_xticks([0, 25, 50, 75, 100])
+    ax.set_xlabel("score, % of the upper bound on 16 unseen maps\n"
+                  "(bound from a relaxed model; no plan can beat it)", fontsize=6.6)
+    for s_ in ("top", "right", "left"):
+        ax.spines[s_].set_visible(False)
+    ax.set_title("3  What to build when", **tkw)
+
+    # arrows between the steps
+    for x in (0.337, 0.592):
+        fig.add_artist(FancyArrowPatch((x, 0.52), (x + 0.03, 0.52), transform=fig.transFigure,
+                                       arrowstyle="-|>", mutation_scale=12, lw=1.6, color="0.3"))
+    fig.suptitle("Factory building as two linked optimization problems (Mindustry)",
+                 fontsize=10.5, weight="bold", y=0.975)
+    fig.savefig(FIG / "graphical_abstract.png", dpi=340)
+    fig.savefig(FIG / "graphical_abstract.pdf")
     plt.close(fig)
 
 
